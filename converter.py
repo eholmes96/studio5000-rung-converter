@@ -6,6 +6,7 @@ Single-file Tkinter app.  No external dependencies, no network access, no teleme
 
     python converter.py              # launch the GUI
     python converter.py --selftest   # run the round-trip self-test, exit 0/1
+    python converter.py --crash-test # crash on purpose; the next start shows a crash report
 
 Formats
 -------
@@ -1067,16 +1068,24 @@ def convert(text: str) -> Conversion:
 # confirmed by dragging rebuilt files back into Studio (README, Sources).
 #
 # Layout:
-#   * A fixed 40-byte header: an MFC class tag for "CScrapFileHeader", then the
-#     length-prefixed UTF-16 string "rungs".
+#   * A header: an MFC class tag for "CScrapFileHeader", then a length-prefixed
+#     UTF-16 label, "rung" when the file holds one rung and "rungs" otherwise
+#     (seen in Studio's files for 1 and 3 rungs).
 #   * UTF-16LE text, one entry per LF: "RG: <neutral text>;" is a rung and
 #     "RC: <comment>" is the comment of the rung just before it. Line breaks
 #     inside a comment are CR LF. There are no counts, lengths or checksums.
 #   * Studio writes the whole file in C text mode, so every 0x0A *byte* is stored
 #     as 0x0D 0x0A. Reading undoes that and writing redoes it.
 SHS_CLASS = b"\xff\xff\x00\x00\x10\x00CScrapFileHeader"
-SHS_HEADER = SHS_CLASS + b"\x01\x00\x00\x00\xff\xfe\xff\x05" + "rungs".encode("utf-16-le")
 SHS_ENTRY_SPLIT = re.compile(r"(?<!\r)\n")     # an LF that is not part of a CR LF
+
+
+def _shs_header(label: str) -> bytes:
+    return (SHS_CLASS + b"\x01\x00\x00\x00\xff\xfe\xff" + bytes([len(label)])
+            + label.encode("utf-16-le"))
+
+
+SHS_HEADERS = (_shs_header("rungs"), _shs_header("rung"))
 
 
 def is_shs(data: bytes) -> bool:
@@ -1091,11 +1100,12 @@ def read_shs(data: bytes) -> tuple[list[str], list[str | None], list[str]]:
     raw = data.replace(b"\r\n", b"\n")
     if not raw.startswith(SHS_CLASS):
         raise ConversionError("This is not a Studio rung scrap (.shs) file.")
-    if not raw.startswith(SHS_HEADER):
+    header = next((h for h in SHS_HEADERS if raw.startswith(h)), None)
+    if header is None:
         raise ConversionError("This Studio scrap file does not hold ladder rungs, or "
                               "uses a layout this tool has not seen before.")
     try:
-        body = raw[len(SHS_HEADER):].decode("utf-16-le")
+        body = raw[len(header):].decode("utf-16-le")
     except UnicodeDecodeError as exc:
         raise ConversionError(f"The scrap file's text could not be read: {exc}") from exc
 
@@ -1141,7 +1151,8 @@ def build_shs(neutral_lines: list[str], comments: list[str | None]) -> bytes:
         parts.append(f"RG: {line}\n")
         if comment is not None:
             parts.append("RC: " + comment.replace("\n", "\r\n") + "\n")
-    return (SHS_HEADER + "".join(parts).encode("utf-16-le")).replace(b"\n", b"\r\n")
+    header = _shs_header("rung" if len(neutral_lines) == 1 else "rungs")
+    return (header + "".join(parts).encode("utf-16-le")).replace(b"\n", b"\r\n")
 
 
 def neutral_to_ascii(text: str) -> str:
@@ -1267,6 +1278,11 @@ SHS_FIXTURE = (b"\xff\xff\x00\x00\x10\x00CScrapFileHeader\x01\x00\x00\x00\xff\xf
                + SHS_FIXTURE_TEXT.encode("utf-16-le")).replace(b"\n", b"\r\n")
 SHS_FIXTURE_COMMENTS = [None, "********\nAREA 1 SAFETY GATE\nGATE 1\n********",
                         "RESET ON THE FALLING EDGE.\n"]
+# Studio labels a one-rung scrap "rung" instead of "rungs" (invented tags again).
+SHS_ONE_RUNG = (b"\xff\xff\x00\x00\x10\x00CScrapFileHeader\x01\x00\x00\x00\xff\xfe\xff\x04"
+                + "rung".encode("utf-16-le")
+                + "RG: XIC(Conveyor[2].Ready)OTE(Conveyor[2].Run);\nRC: START CONVEYOR 2\n"
+                .encode("utf-16-le")).replace(b"\n", b"\r\n")
 
 # A mid-routine empty rung must survive; exactly one trailing empty rung is dropped.
 EMPTY_NEUTRAL = "XIC(a)OTE(b);;XIC(c)OTE(d);"
@@ -1572,6 +1588,19 @@ def selftest(verbose: bool = True) -> tuple[int, int, list[str]]:
                    repr(shs_comments), repr(SHS_FIXTURE_COMMENTS)))
     checks.append(("Scrap file rebuilds byte for byte",
                    build_shs(shs_rungs, shs_comments).hex(), SHS_FIXTURE.hex()))
+    one_rungs, one_comments, _ = read_shs(SHS_ONE_RUNG)
+    checks.append(("One-rung scrap file (labelled 'rung') is read",
+                   repr((one_rungs, one_comments)),
+                   repr((["XIC(Conveyor[2].Ready)OTE(Conveyor[2].Run);"], ["START CONVEYOR 2"]))))
+    checks.append(("One-rung scrap file rebuilds byte for byte",
+                   build_shs(one_rungs, one_comments).hex(), SHS_ONE_RUNG.hex()))
+    # A dropped file list, ANSI as Studio sends it and UTF-16 as Explorer does.
+    hdrop_header = (20).to_bytes(4, "little") + bytes(12)
+    checks.append(("Dropped file lists are read (ANSI and Unicode)",
+                   repr([parse_hdrop(hdrop_header + bytes(4) + b"C:\\T\\a.shs\0C:\\b.txt\0\0"),
+                         parse_hdrop(hdrop_header + (1).to_bytes(4, "little")
+                                     + "C:\\T\\Gr\u00fc\u00dfe.shs\0\0".encode("utf-16-le"))]),
+                   repr([["C:\\T\\a.shs", "C:\\b.txt"], ["C:\\T\\Gr\u00fc\u00dfe.shs"]])))
     pane_text, _ = shs_pane_text(SHS_FIXTURE)
     checks.append(("Scrap file shows comments above their rung",
                    pane_text,
@@ -1700,6 +1729,336 @@ def save_syntax_colors(colors: dict[str, str]) -> bool:
     except OSError:
         return False
     return True
+
+
+# ---------------------------------------------------------------------------
+# Crash and error reports
+# ---------------------------------------------------------------------------
+# A Python error inside a GUI action is caught by Tk and shown in a dialog; the
+# app keeps running. A hard crash (a fatal Python error or an access violation)
+# ends the process before it can show anything, so faulthandler writes the
+# details to crash-<pid>.log as it dies. A clean exit deletes that log, so one
+# that is still there and not empty at the next start means a crash; it is
+# renamed to "Crash report <time>.txt" and shown.
+ERROR_LOG_NAME = "errors.log"
+ERROR_LOG_MAX = 1_000_000           # bytes; the log starts over beyond this
+_crash_log: dict = {}
+
+
+def crash_dir() -> str:
+    return os.path.dirname(settings_path())
+
+
+def collect_crash_reports() -> list[tuple[str, str]]:
+    """Reports left by earlier runs that crashed, as [(saved path, text)]."""
+    import glob
+    import time
+
+    reports: list[tuple[str, str]] = []
+    folder = crash_dir()
+    for path in sorted(glob.glob(os.path.join(folder, "crash-*.log"))):
+        try:
+            if os.path.getsize(path) == 0:
+                os.remove(path)     # fails harmlessly if another instance has it open
+                continue
+            stamp = time.strftime("%Y-%m-%d %H%M%S", time.localtime(os.path.getmtime(path)))
+            saved = os.path.join(folder, f"Crash report {stamp}.txt")
+            os.replace(path, saved)
+            with open(saved, encoding="utf-8", errors="replace") as fh:
+                reports.append((saved, fh.read()))
+        except OSError:
+            continue
+    return reports
+
+
+def _redirect_c_stderr(path: str) -> int | None:
+    """Point the C runtime's stderr at path; return its file descriptor.
+
+    A --windowed exe has no stderr at all, so a "Fatal Python error: ..." line
+    would go nowhere. It must be the C runtime Python itself writes through.
+    The PyInstaller exe loads two copies of ucrtbase.dll, Windows' own and one
+    bundled beside python312.dll. Python reaches the CRT through API-set names,
+    which Windows maps to its own copy, while a bare "ucrtbase" picks the bundled
+    one (seen 2026-10-30). Loading by the same API-set name gets Python's copy.
+    """
+    try:
+        import ctypes
+
+        ucrt = ctypes.CDLL("api-ms-win-crt-stdio-l1-1-0")
+        ucrt.__acrt_iob_func.restype = ctypes.c_void_p
+        ucrt.__acrt_iob_func.argtypes = [ctypes.c_uint]
+        ucrt._wfreopen.restype = ctypes.c_void_p
+        ucrt._wfreopen.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_void_p]
+        ucrt._fileno.argtypes = [ctypes.c_void_p]
+        stream = ucrt.__acrt_iob_func(2)
+        if not ucrt._wfreopen(path, "w", stream):
+            return None
+        fd = ucrt._fileno(stream)
+        _crash_log["ucrt"], _crash_log["stream"] = ucrt, stream
+        return fd if fd >= 0 else None
+    except (OSError, AttributeError):
+        return None
+
+
+def start_crash_log() -> None:
+    """Have faulthandler write a crash report for this run."""
+    import faulthandler
+
+    folder = crash_dir()
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        return
+    path = os.path.join(folder, f"crash-{os.getpid()}.log")
+    fd = _redirect_c_stderr(path) if sys.stderr is None and sys.platform == "win32" else None
+    try:
+        if fd is None:
+            _crash_log["file"] = open(path, "w", encoding="utf-8")
+            faulthandler.enable(file=_crash_log["file"], all_threads=True)
+        else:
+            faulthandler.enable(file=fd, all_threads=True)
+    except (OSError, ValueError):
+        return
+    _crash_log["path"] = path
+
+
+def stop_crash_log() -> None:
+    """A clean exit: disarm faulthandler and delete this run's empty log."""
+    import faulthandler
+
+    path = _crash_log.pop("path", None)
+    if path is None:
+        return
+    faulthandler.disable()
+    if "file" in _crash_log:
+        _crash_log.pop("file").close()
+    if "stream" in _crash_log:
+        _crash_log["ucrt"]._wfreopen("NUL", "w", _crash_log.pop("stream"))
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def crash_summary(text: str) -> str:
+    """The line of a crash report that says what went wrong."""
+    for line in text.splitlines():
+        if line.startswith(("Fatal Python error:", "Windows fatal exception:")):
+            return line.strip()
+    return next((line.strip() for line in text.splitlines() if line.strip()),
+                "No details were recorded.")
+
+
+def log_error(details: str) -> str | None:
+    """Append an error report to errors.log; return the log's path."""
+    import time
+
+    path = os.path.join(crash_dir(), ERROR_LOG_NAME)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        mode = "w" if os.path.exists(path) and os.path.getsize(path) > ERROR_LOG_MAX else "a"
+        with open(path, mode, encoding="utf-8") as fh:
+            fh.write(f"===== {time.strftime('%Y-%m-%d %H:%M:%S')}\n{details}\n")
+    except OSError:
+        return None
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Drag and drop from other programs (Windows OLE)
+# ---------------------------------------------------------------------------
+# Tk cannot accept drops from other programs, so this is a minimal OLE
+# IDropTarget built with ctypes. Dragging rungs out of Studio offers plain text
+# and a file list (CF_HDROP) naming a rung scrap Studio has just written to
+# %TEMP%. Only the scrap carries comments, so a file wins over text. Explorer
+# offers CF_HDROP too, so files dragged from a folder load the same way.
+# Only DROPEFFECT_COPY is ever accepted, so the source never deletes what was
+# dragged.
+CF_UNICODETEXT = 13
+CF_HDROP = 15
+DROP_POLL_MS = 100
+
+
+def parse_hdrop(data: bytes) -> list[str]:
+    """The paths in a CF_HDROP block (a DROPFILES header, then a NUL-separated,
+    double-NUL-terminated list in ANSI or UTF-16)."""
+    if len(data) < 20:
+        return []
+    offset = int.from_bytes(data[0:4], "little")
+    wide = int.from_bytes(data[16:20], "little")
+    raw = data[offset:]
+    text = raw.decode("utf-16-le", errors="replace") if wide else raw.decode("mbcs", errors="replace")
+    files: list[str] = []
+    for name in text.split("\0"):
+        if not name:
+            break
+        files.append(name)
+    return files
+
+
+class DropTarget:
+    """Registers a top-level Tk window as an OLE drop target.
+
+    Each drop appends (files, data, text) to `pending`: files is the dropped paths
+    (possibly empty), data the bytes of the first file, read during the drop
+    because Studio may delete its scrap afterwards, and text the dropped plain
+    text when no file came with it. The app polls `pending` from its own event
+    loop.
+
+    The OLE methods below must never call Tk. OLE calls them from inside Tk's
+    event loop, and a Tk call there makes the next Python callback abort the
+    process with "Fatal Python error: PyEval_RestoreThread" (seen 2026-10-30).
+    """
+
+    def __init__(self, toplevel_id: int):
+        import collections
+        import ctypes
+        from ctypes import wintypes as wt
+
+        self._ct, self._wt = ctypes, wt
+        self.pending: collections.deque = collections.deque()
+        self._ole32 = ctypes.WinDLL("ole32")
+        self._kernel32 = ctypes.WinDLL("kernel32")
+        user32 = ctypes.WinDLL("user32")
+        user32.GetParent.restype = wt.HWND
+        user32.GetParent.argtypes = [wt.HWND]
+        self._kernel32.GlobalLock.restype = ctypes.c_void_p
+        self._kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        self._kernel32.GlobalSize.restype = ctypes.c_size_t
+        self._kernel32.GlobalSize.argtypes = [ctypes.c_void_p]
+        self._kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        self._ole32.RegisterDragDrop.argtypes = [wt.HWND, ctypes.c_void_p]
+        self._ole32.RevokeDragDrop.argtypes = [wt.HWND]
+        self._ole32.ReleaseStgMedium.argtypes = [ctypes.c_void_p]
+
+        class FORMATETC(ctypes.Structure):
+            _fields_ = [("cfFormat", wt.WORD), ("ptd", ctypes.c_void_p),
+                        ("dwAspect", wt.DWORD), ("lindex", wt.LONG), ("tymed", wt.DWORD)]
+
+        class STGMEDIUM(ctypes.Structure):
+            _fields_ = [("tymed", wt.DWORD), ("handle", ctypes.c_void_p),
+                        ("pUnkForRelease", ctypes.c_void_p)]
+
+        self._FORMATETC, self._STGMEDIUM = FORMATETC, STGMEDIUM
+        self._accept = False
+
+        hresult, pdword = ctypes.c_long, ctypes.POINTER(wt.DWORD)
+        # POINTL is 8 bytes, which the x64 ABI passes like a 64-bit integer.
+        qi = ctypes.WINFUNCTYPE(hresult, ctypes.c_void_p, ctypes.c_void_p,
+                                ctypes.POINTER(ctypes.c_void_p))
+        ref = ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)
+        enter = ctypes.WINFUNCTYPE(hresult, ctypes.c_void_p, ctypes.c_void_p, wt.DWORD,
+                                   ctypes.c_uint64, pdword)
+        over = ctypes.WINFUNCTYPE(hresult, ctypes.c_void_p, wt.DWORD, ctypes.c_uint64, pdword)
+        leave = ctypes.WINFUNCTYPE(hresult, ctypes.c_void_p)
+        # IUnknown, IDropTarget methods in vtable order. The object is static, so
+        # AddRef and Release just return 1.
+        self._callbacks = [qi(self._query_interface), ref(lambda this: 1),
+                           ref(lambda this: 1), enter(self._drag_enter),
+                           over(self._drag_over), leave(lambda this: 0), enter(self._drop)]
+        self._vtable = (ctypes.c_void_p * len(self._callbacks))(
+            *[ctypes.cast(cb, ctypes.c_void_p) for cb in self._callbacks])
+        self._object = ctypes.c_void_p(ctypes.addressof(self._vtable))
+        self.pointer = ctypes.addressof(self._object)     # the IDropTarget*
+
+        hr = self._ole32.OleInitialize(None)
+        if hr not in (0, 1):                # S_OK, S_FALSE (already initialised)
+            raise OSError(f"OleInitialize failed: 0x{hr & 0xFFFFFFFF:08X}")
+        self.hwnd = user32.GetParent(toplevel_id)    # Tk's outer frame window
+        if not self.hwnd:
+            raise OSError("The window has no frame yet; register after it is mapped.")
+        hr = self._ole32.RegisterDragDrop(self.hwnd, self.pointer)
+        if hr != 0:
+            raise OSError(f"RegisterDragDrop failed: 0x{hr & 0xFFFFFFFF:08X}")
+
+    def revoke(self) -> None:
+        if self.hwnd:
+            self._ole32.RevokeDragDrop(self.hwnd)
+            self.hwnd = None
+
+    # -- COM plumbing ---------------------------------------------------------
+    _IIDS = (bytes.fromhex("0000000000000000C000000000000046"),     # IUnknown
+             bytes.fromhex("2201000000000000C000000000000046"))     # IDropTarget
+
+    def _query_interface(self, this, riid, ppv):
+        if self._ct.string_at(riid, 16) in self._IIDS:
+            ppv[0] = this
+            return 0
+        ppv[0] = None
+        return -2147467262                  # E_NOINTERFACE
+
+    def _vcall(self, obj, index, restype, argtypes, *args):
+        ct = self._ct
+        vtbl = ct.cast(obj, ct.POINTER(ct.POINTER(ct.c_void_p)))[0]
+        return ct.WINFUNCTYPE(restype, ct.c_void_p, *argtypes)(vtbl[index])(obj, *args)
+
+    def _formatetc(self, cf):
+        return self._FORMATETC(cf, None, 1, -1, 1)     # DVASPECT_CONTENT, TYMED_HGLOBAL
+
+    def _has(self, dataobj, cf) -> bool:
+        fe = self._formatetc(cf)
+        return self._vcall(dataobj, 5, self._ct.c_long, [self._ct.POINTER(self._FORMATETC)],
+                           self._ct.byref(fe)) == 0
+
+    def _get(self, dataobj, cf) -> bytes | None:
+        ct, k32 = self._ct, self._kernel32
+        fe, med = self._formatetc(cf), self._STGMEDIUM()
+        hr = self._vcall(dataobj, 3, ct.c_long,
+                         [ct.POINTER(self._FORMATETC), ct.POINTER(self._STGMEDIUM)],
+                         ct.byref(fe), ct.byref(med))
+        if hr != 0:
+            return None
+        try:
+            if med.tymed != 1:
+                return None
+            p = k32.GlobalLock(med.handle)
+            if not p:
+                return None
+            data = ct.string_at(p, k32.GlobalSize(med.handle))
+            k32.GlobalUnlock(med.handle)
+            return data
+        finally:
+            self._ole32.ReleaseStgMedium(ct.byref(med))
+
+    def _effect(self, peff) -> None:
+        peff[0] = 1 if self._accept and peff[0] & 1 else 0     # DROPEFFECT_COPY / NONE
+
+    def _drag_enter(self, this, dataobj, keys, pt, peff):
+        try:
+            self._accept = self._has(dataobj, CF_HDROP) or self._has(dataobj, CF_UNICODETEXT)
+        except Exception:
+            self._accept = False
+        self._effect(peff)
+        return 0
+
+    def _drag_over(self, this, keys, pt, peff):
+        self._effect(peff)
+        return 0
+
+    def _drop(self, this, dataobj, keys, pt, peff):
+        files: list[str] = []
+        data = text = None
+        try:
+            if self._accept and peff[0] & 1:
+                block = self._get(dataobj, CF_HDROP)
+                files = parse_hdrop(block) if block else []
+                if files:
+                    try:
+                        with open(files[0], "rb") as fh:
+                            data = fh.read()
+                    except OSError:
+                        data = None
+                else:
+                    raw = self._get(dataobj, CF_UNICODETEXT)
+                    if raw:
+                        text = raw.decode("utf-16-le", errors="replace").split("\0", 1)[0]
+        except Exception:
+            files, data, text = [], None, None
+        self._effect(peff)
+        self._accept = False
+        if files or text:
+            self.pending.append((files, data, text))     # no Tk calls here
+        return 0
 
 
 # ---------------------------------------------------------------------------
@@ -1967,6 +2326,9 @@ def launch_gui() -> None:
             self.current_warnings: list[str] = []
             self._convert_job = None
             self._suppress = False
+            self.drop_target: DropTarget | None = None
+            self.problem_dialog = None
+            self._problems_seen: set = set()
 
             self.wrap_var = tk.BooleanVar(value=True)
             self.sync_var = tk.BooleanVar(value=True)
@@ -2001,6 +2363,11 @@ def launch_gui() -> None:
             master.bind("<Control-Alt-t>", lambda e: self.run_selftest())
             self._build_shortcuts(master)
             self.input_pane.text.focus_set()
+            # The top-level window's handle only exists once Tk has mapped it.
+            top = self.winfo_toplevel()
+            top.bind("<Map>", lambda e: e.widget is top and self._enable_drop(), add="+")
+            self.bind("<Destroy>", lambda e: e.widget is self and self.drop_target
+                      and self.drop_target.revoke())
 
         def _build_shortcuts(self, master):
             """Office-style Alt accelerators, matching the underlined button letters."""
@@ -2334,6 +2701,10 @@ def launch_gui() -> None:
             except OSError as exc:
                 messagebox.showerror(APP_TITLE, f"Could not read file:\n{exc}")
                 return False
+            return self.load_data(data, path)
+
+        def load_data(self, data: bytes, path: str) -> bool:
+            """Replace the input pane with a file's contents; path is for messages."""
             notes: list[str] = []
             if is_shs(data):        # by content, not extension
                 try:
@@ -2355,6 +2726,122 @@ def launch_gui() -> None:
             else:
                 self.status.config(text=f"Loaded {path}")
             return True
+
+        def _enable_drop(self):
+            """Accept rungs dragged from Studio, and files dragged from Explorer."""
+            if sys.platform != "win32" or self.drop_target is not None:
+                return
+            try:
+                self.drop_target = DropTarget(self.winfo_toplevel().winfo_id())
+            except (OSError, AttributeError):
+                self.drop_target = None     # no drag and drop; everything else works
+                return
+            self._poll_drops()
+
+        def _poll_drops(self):
+            """Pick up drops from Tk's own event loop (see DropTarget for why)."""
+            target = self.drop_target
+            if target is None or not target.hwnd:
+                return
+            while target.pending:
+                self.handle_drop(*target.pending.popleft())
+            self.after(DROP_POLL_MS, self._poll_drops)
+
+        def handle_drop(self, files: list[str], data: bytes | None, text: str | None):
+            """Something was dropped on the window: load it like Load file."""
+            if files:
+                name = os.path.basename(files[0])
+                if data is None:
+                    messagebox.showerror(APP_TITLE, f"Could not read the dropped file "
+                                                    f"{files[0]}.")
+                    return
+                if self.load_data(data, f"the dropped file {name}") and len(files) > 1:
+                    self.status.config(text=self.status.cget("text")
+                                       + f" (the first of {len(files)} dropped files)")
+            elif text:
+                self.set_input_text(text)
+                self.do_convert(reformat=True)
+                if not self.last_error:
+                    self.status.config(text="Loaded dropped text. It had no comments; drag "
+                                            "rungs from Studio itself to keep them.")
+
+        # -- problem reports ------------------------------------------------
+        def show_problem(self, title: str, lines: list[str], details: str,
+                         saved: str | None):
+            """A non-modal report: what went wrong in words, then the details,
+            which can be copied for whoever is helping."""
+            win = tk.Toplevel(self)
+            win.title(f"{APP_TITLE} - {title}")
+            win.transient(self.winfo_toplevel())
+            body = ttk.Frame(win, padding=12)
+            body.pack(fill="both", expand=True)
+            for line in lines:
+                ttk.Label(body, text=line, wraplength=620, justify="left").pack(
+                    anchor="w", pady=(0, 6))
+            ttk.Label(body, text=f"Saved in: {saved}" if saved else
+                      "The details could not be saved to a file; copy them instead.",
+                      wraplength=620, justify="left").pack(anchor="w", pady=(0, 6))
+            box = tk.Text(body, height=14, width=96, font=MONO, wrap="none")
+            box.insert("1.0", details)
+            box.configure(state="disabled")
+            box.pack(fill="both", expand=True)
+            buttons = ttk.Frame(body)
+            buttons.pack(fill="x", pady=(8, 0))
+
+            def copy():
+                win.clipboard_clear()
+                win.clipboard_append(details)
+                copy_btn.configure(text="Copied")
+
+            copy_btn = ttk.Button(buttons, text="Copy details", command=copy)
+            copy_btn.pack(side="left")
+            if saved:
+                ttk.Button(buttons, text="Open folder",
+                           command=lambda: os.startfile(os.path.dirname(saved))).pack(
+                    side="left", padx=(6, 0))
+            ttk.Button(buttons, text="Close", command=win.destroy).pack(side="right")
+            self.problem_dialog = win
+            return win
+
+        def report_callback_error(self, exc, value, tb):
+            """Tk calls this for an error inside any GUI action (as
+            root.report_callback_exception). The app keeps running."""
+            import traceback
+
+            details = "".join(traceback.format_exception(exc, value, tb))
+            saved = log_error(details)
+            try:
+                frames = traceback.extract_tb(tb)
+                last = frames[-1] if frames else None
+                key = (exc.__name__, last.filename, last.lineno) if last else (exc.__name__,)
+                dialog_open = (self.problem_dialog is not None
+                               and self.problem_dialog.winfo_exists())
+                if key in self._problems_seen or dialog_open:
+                    return          # logged; don't stack up dialogs for a repeat
+                self._problems_seen.add(key)
+                lines = ["Something went wrong, but the converter is still running. "
+                         "The last thing you did may not have finished.",
+                         f"What went wrong: {exc.__name__}: {value}"]
+                if last:
+                    lines.append(f"Where: {last.name}(), {os.path.basename(last.filename)} "
+                                 f"line {last.lineno}")
+                self.show_problem("Error", lines, details, saved)
+            except Exception:
+                messagebox.showerror(APP_TITLE, details[-1500:])
+
+        def show_crash_reports(self, reports: list[tuple[str, str]]):
+            """Tell the user that the last run crashed, and why."""
+            if not reports:
+                return None
+            saved, text = reports[-1]
+            when = os.path.splitext(os.path.basename(saved))[0].replace("Crash report ", "")
+            lines = [f"The converter closed unexpectedly the last time it ran ({when}).",
+                     f"What went wrong: {crash_summary(text)}",
+                     "If you report it, send the file below and say what you were doing "
+                     "at the time, for example dragging rungs from Studio."]
+            if len(reports) > 1:
+                lines.append(f"{len(reports) - 1} more crash report(s) are in the same folder.")
+            return self.show_problem("Crash report", lines, text, saved)
 
         def save_file(self):
             if not self.current_output:
@@ -2736,8 +3223,16 @@ def launch_gui() -> None:
         ttk.Style().theme_use("vista")
     except Exception:
         pass
-    App(root)
-    root.mainloop()
+    app = App(root)
+    root.report_callback_exception = app.report_callback_error
+    reports = collect_crash_reports()       # before this run's own log exists
+    start_crash_log()
+    if reports:
+        root.after(300, lambda: app.show_crash_reports(reports))
+    try:
+        root.mainloop()
+    finally:
+        stop_crash_log()
 
 
 # ---------------------------------------------------------------------------
@@ -2762,6 +3257,14 @@ def main(argv: list[str]) -> int:
         _ensure_console()
         _, _, failures = selftest(verbose=True)
         return 1 if failures else 0
+    if "--crash-test" in argv:
+        # Crash on purpose, as a real fault would, to check that the next
+        # start shows a crash report. Nothing is converted or saved.
+        import ctypes
+
+        start_crash_log()
+        ctypes.pythonapi.Py_FatalError(b"--crash-test: a deliberate crash to check "
+                                       b"crash reports")
     if "--help" in argv or "-h" in argv:
         _ensure_console()
         print(__doc__)

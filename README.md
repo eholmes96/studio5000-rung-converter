@@ -139,6 +139,7 @@ the clean fix if you plan to hand it around widely.
 | **Sync scroll** | Locks the two panes' vertical scrolling together. |
 | **Find & Replace** | Open by default. Ctrl+F / Ctrl+H focuses the Find field; Esc hides the bar. |
 | **Load file…** | Opens a text file, or a Studio rung scrap (`.shs`) with its rung comments. |
+| **Drag and drop** | Drag rungs from a Studio routine onto the window to load them with their comments, the same as Load file. Files dragged from a folder load too, as does text dragged from another program. A drop replaces the input pane. |
 | **Save .shs for Studio…** | Saves the rungs *and their comments* as a `.shs` file to drag into a Studio routine. See [Keeping rung comments](#keeping-rung-comments). |
 
 The gutter numbers **rungs starting at 0**, matching Studio's own rung numbering.
@@ -272,10 +273,13 @@ Studio's **Ctrl+C puts no rung comments on the clipboard**, only the logic as pl
 so pasting rungs in and out loses every comment. Studio's *rung scrap file* does carry
 them, and Studio makes one whenever you drag rungs out of a routine.
 
-1. In Studio, select the rungs and **drag them onto the desktop** (or into any folder).
-   Studio creates a file named like `RSLogix 5000 RLL Scrap 'XIC(...'.shs`.
-2. In the converter, **Load file…** and pick that `.shs`. Each rung appears on its own
-   line with its comment above it, in dark green, as lines starting with `//`.
+1. In Studio, select the rungs and **drag them onto the converter's window**. Each rung
+   appears on its own line with its comment above it, in dark green, as lines starting
+   with `//`.
+
+   Or drag them onto the desktop (or into any folder). Studio creates a file named like
+   `RSLogix 5000 RLL Scrap 'XIC(...'.shs`, which you can drop on the window or open with
+   **Load file…**.
 3. Edit as usual. Find & Replace leaves the comments alone unless you tick
    **Include comments**.
 4. **Save .shs for Studio…**, then **drag the saved file into the routine** in Studio.
@@ -472,8 +476,9 @@ being merged into the RM014-derived list. That keeps each list traceable to its 
 
 Not documented by Rockwell. The layout was worked out from files Studio itself made:
 
-- A fixed 40-byte header: an MFC class record for `CScrapFileHeader`, then the
-  length-prefixed UTF-16 string `rungs`.
+- A header: an MFC class record for `CScrapFileHeader`, then a length-prefixed UTF-16
+  label. Studio wrote `rung` for a one-rung file and `rungs` for a three-rung one; the tool
+  reads both and writes `rung` only for a single rung.
 - UTF-16LE text with one entry per LF: `RG: <neutral text>;` is a rung, and `RC: <comment>`
   is the comment of the rung *before* it. Line breaks inside a comment are CR LF. There are
   no counts, lengths or checksums.
@@ -482,9 +487,16 @@ Not documented by Rockwell. The layout was worked out from files Studio itself m
 
 Checked in Studio on 2026-10-29: a real file rebuilt byte for byte by the same code, then a
 copy with one comment edited, then a copy with a tag renamed, were each dragged back into a
-routine and inserted correctly. Those files were made by a script using the format code;
-a file written by the app's own **Save .shs** button has not yet been dragged into Studio.
-Studio's Ctrl+C was checked the same day: the clipboard held only plain text and a picture.
+routine and inserted correctly. So did two files written by the app's own **Save .shs**
+button, one unchanged and one after Replace all. Studio's Ctrl+C was checked the same day:
+the clipboard held only plain text and a picture.
+
+Dragging rungs out of Studio onto another program was checked on 2026-10-30. The drag
+offered plain text, a `Neutral Text Rung` format (the same rung with operands in `{}`
+instead of `()`, not used here), Studio's own binary
+ladder formats, two pictures, and a file list (`CF_HDROP`) naming a scrap file Studio had
+just written to `%TEMP%`. The converter reads that scrap, since only it carries comments.
+It accepts only a copy, never a move, so Studio never removes the dragged rungs.
 
 ### Spec vs. sample: the branch discrepancy
 
@@ -541,6 +553,34 @@ message. The realistic trigger is picking the wrong file, not real logic.
 
 ---
 
+## When the app itself hits a problem
+
+- **An error inside a button or menu action** opens a report window. It says what went
+  wrong and where, shows the full details with a **Copy details** button, and leaves the
+  converter running. Each error is also added to `errors.log`. The same error is shown once
+  per session; repeats are only logged.
+- **A hard crash** closes the program before it can show anything. Its details are written
+  to a crash log as it closes, and the **next time you start the converter** a report
+  window says it closed unexpectedly and why. The log is kept as
+  `Crash report <date time>.txt`.
+
+Both files are in `%APPDATA%\Studio5000RungConverter`, next to the colour settings; **Open
+folder** in the report window goes there. If you send one for troubleshooting, say what
+you were doing at the time.
+
+To check that crash reports work on a machine, crash the program on purpose. Nothing is
+converted or saved:
+
+```bash
+dist\Studio5000RungConverter.exe --crash-test
+```
+
+Then start the converter normally, and the crash report window should appear. Crash logs
+are written only when the converter has no console, as with the exe. Run with
+`python converter.py` in a terminal, a crash prints there instead.
+
+---
+
 ## Known limitations
 
 - **ASCII → Neutral inference caveat.** A tag whose name is spelled exactly like an
@@ -572,7 +612,7 @@ message. The realistic trigger is picking the wrong file, not real logic.
 
 ## What the self-test covers
 
-`python converter.py --selftest` runs 42 conversion checks plus format detection,
+`python converter.py --selftest` runs 45 conversion checks plus format detection,
 newline-free output, and AOI passthrough:
 
 - Both directions against the canonical paired fixture (a real safety routine, with the
@@ -608,10 +648,20 @@ newline-free output, and AOI passthrough:
   `0x0D 0x0A` included) reads into the right rungs and comments, and rebuilds byte for byte,
   directly, through the pane and through the ASCII side. Comments attach to the rung after
   them, even after a missing `EOR`; never leak into the single-line output; never decide the
-  detected format; and a commented empty last rung is kept.
+  detected format; and a commented empty last rung is kept. A one-rung scrap (labelled
+  `rung`) reads and rebuilds byte for byte, and dropped file lists are read in both ANSI
+  and Unicode.
 
 `python test_gui.py` adds the GUI side: loading a `.shs`, dark-green comment lines in both
 panes, a gutter that skips them, Include comments on and off for counting, highlighting,
-Find next, Replace and Replace all, and saving back byte for byte from either format.
+Find next, Replace and Replace all, and saving back byte for byte from either format. For
+drag and drop it calls the window's registered drop target the way Windows does, with a
+drag shaped like Studio's. It checks that a copy is offered and a move-only drag refused,
+that the scrap file wins over the plain text, that the file is read before Studio can
+delete it, and that dropped text and several files load. A drop is also delivered from
+inside Tk's own event loop by a Windows timer, which is how a real drag arrives; the first
+version crashed there. For problem reports it checks the error window, `errors.log`, crash
+logs turning into reports, a clean exit leaving none, and a real `--crash-test` crash in a
+process with no console.
 
 Any round-trip mismatch is reported as a failure with a character-level diff.

@@ -23,6 +23,7 @@ the repo and live in Claude Code's local memory instead.
 python converter.py                  # launch the GUI
 python converter.py --selftest       # parser/emitter suite, exit 0 = pass
 python test_gui.py                   # GUI suite, exit 0 = pass
+python converter.py --crash-test     # crash on purpose; the next start shows the report
 ```
 
 - `test_gui.py` builds the real app and drives it — a window flashes for a few seconds. It needs
@@ -99,7 +100,38 @@ Flows in `App` that are easy to break:
   Replace and Replace all out of comment lines.
 - Swap moves the output's *display* lines, not `current_output`, so the comments come along.
 - `load_path` and `save_shs_to` are the dialog-free halves of Load and Save .shs; the GUI tests
-  call them directly.
+  call them directly. `load_path` reads the file and hands the bytes to `load_data`, which
+  drops share.
+- Drag and drop: `DropTarget` (module level, ctypes OLE `IDropTarget`, no packages) registers
+  Tk's outer frame window, `GetParent(winfo_id())`. That window exists only once the toplevel
+  is mapped, so `App` registers on its first `<Map>`; on the first idle pass,
+  `RegisterDragDrop` fails with `DRAGDROP_E_INVALIDHWND`. Only `DROPEFFECT_COPY` is ever
+  returned, so a move-only drag is refused and the source never deletes rungs. On drop, a
+  `CF_HDROP` file wins over `CF_UNICODETEXT` and is read *during* `Drop`, because Studio's scrap
+  is a temp file.
+- **The OLE methods must never call Tk**, not even `after()`. OLE calls them from inside Tk's
+  event loop, and a Tk call there makes the next Python callback abort the process ("Fatal
+  Python error: PyEval_RestoreThread ... GIL is released", exit `0xC0000409`). That was the
+  first version's crash on a real Studio drag on 2026-10-30. `Drop` only appends to
+  `DropTarget.pending`, and `App._poll_drops` (every `DROP_POLL_MS`) calls `handle_drop` from
+  Tk's own loop. The GUI tests call the vtable directly with a shell-made data object, and
+  once more from a native `SetTimer` callback under `root.tk.mainloop()`, which reproduces
+  the real path. Direct calls alone did not catch the crash.
+- Problem reports: `root.report_callback_exception` is `App.report_callback_error`. It opens a
+  non-modal `show_problem` window, appends to `errors.log`, and shows each error (type, file,
+  line) once per session. `start_crash_log` arms `faulthandler` to `crash-<pid>.log`, and
+  `stop_crash_log` deletes it on a clean exit. In a no-console process it also reopens the
+  UCRT's stderr onto that file, so Python's own "Fatal Python error: ..." line is kept (3.12's
+  `Py_FatalError` disables faulthandler before aborting, so without this the log is empty).
+  The UCRT must be loaded as `api-ms-win-crt-stdio-l1-1-0`. The exe loads two ucrtbase.dll
+  copies, and a bare `"ucrtbase"` gets PyInstaller's bundled one, which Python doesn't write
+  through. `pythonw` loads only one copy, so the GUI tests can't catch that. **After every
+  build**, run the exe with `--crash-test` under a temp `APPDATA` with null std handles. The
+  log must start with "Fatal Python error: --crash-test", and the next start must show the
+  Crash report window. At start,
+  `collect_crash_reports` turns leftover non-empty logs into `Crash report <time>.txt`, which
+  `show_crash_reports` displays. Everything lives in `crash_dir()` (next to settings). The GUI
+  tests patch `crash_dir` to a temp folder; never let them touch the user's real one.
 
 ## Rules the output must follow
 
@@ -134,14 +166,22 @@ Flows in `App` that are easy to break:
   plain text and a bitmap. Dragging rungs out of a routine makes a rung scrap file
   (`RSLogix 5000 RLL Scrap '...'.shs`) that does carry them, and dragging a `.shs` into a
   routine inserts its rungs and comments.
-- **Rung scrap layout**: a fixed 40-byte header (`CScrapFileHeader` class record plus the
-  UTF-16 CString `rungs`), then UTF-16LE text. Entries end in LF: `RG: <neutral>;`, then
+- **Rung scrap layout**: a header (`CScrapFileHeader` class record plus a UTF-16 CString
+  label: `rung` for a one-rung file, `rungs` for three; seen 2026-10-30), then UTF-16LE text. Entries end in LF: `RG: <neutral>;`, then
   `RC: <comment>` for the rung *before* it, with CR LF inside comments. There are no counts or
   checksums. The whole file is written in C text mode, so every `0x0A` byte is stored as
   `0x0D 0x0A`. The tool undoes and redoes that at byte level.
 - Verified in Studio 2026-10-29: script-built files (unchanged, one comment edited, one tag
   renamed) dragged back in correctly. So did two files written by the app's own Save .shs
   button: one saved unchanged, one after Replace all renamed a tag in one rung.
+- Verified by the user after the crash fix: commented rungs dragged from Studio onto the
+  converter load with their comments. Pasting them back with Ctrl+V still loses the comments,
+  because Copy output is plain text; use Save .shs and drag the file in.
+- **Dragging rungs out of Studio onto another program** (checked 2026-10-30 with a probe
+  window) offers `CF_UNICODETEXT`, `Neutral Text Rung` (operands in `{}`), three binary
+  `... Ladder Element Ver ...` formats, two pictures, and `CF_HDROP` (ANSI, not wide) naming a
+  scrap Studio has just written to `%TEMP%`. Allowed effects were copy|move. Windows blocks
+  drops from an elevated (Run as administrator) program onto an unelevated one.
 
 ## Working with this user
 
@@ -167,6 +207,16 @@ Flows in `App` that are easy to break:
 - Update README whenever behaviour changes.
 
 ## Windows pitfalls
+
+- The GUI suite's Alt-key checks send key events and need the test window to have focus. If
+  the user is typing elsewhere during a run they can fail. Re-run before suspecting a change.
+- A process started from a shell inherits its std handles, so it is not a true no-console run.
+  To test exe-like behaviour, start `pythonw` with `STARTF_USESTDHANDLES` and null handles
+  (as `test_gui.py` does), or use `Start-Process`.
+- A mutant that opens a message box blocks a GUI run forever. Give mutation harnesses a
+  subprocess timeout.
+- Python edit scripts fed through a Bash heredoc have repeatedly turned `"\n"` in the code into
+  real line breaks. Use the Edit tool, or `chr(10)`, for any text containing `\n`.
 
 - The working folder is cloud-synced. `rm -rf dist` can delete the exe and then fail on the
   directory, leaving no binary. Let PyInstaller overwrite in place instead.
@@ -215,8 +265,12 @@ Minor:
 - The exe is unsigned, so other machines show a SmartScreen warning on first run.
 
 Ideas, not started:
-- Accept a `.shs` dropped on the window, or pasted after Ctrl+C on the file in Explorer, so
-  Load file isn't needed.
+- Paste a `.shs` after Ctrl+C on the file in Explorer.
+- Drag rungs out of the converter straight into Studio (an OLE drop *source*), so Save .shs
+  isn't needed.
+- Have Copy also put a `.shs` on the clipboard as a file (`CF_HDROP`), so Ctrl+V in Studio
+  brings the comments. This depends on whether Studio's paste accepts a copied `.shs` file
+  (Ctrl+C on it in Explorer). The user hasn't tried that yet.
 
 Not yet checked against a live Studio session:
 - Comments with non-ASCII characters, whose bytes can contain `0x0A`, through a `.shs`.

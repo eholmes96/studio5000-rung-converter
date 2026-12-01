@@ -21,6 +21,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import traceback
 import tkinter as tk
 
@@ -456,6 +457,7 @@ def run_tests(root):
     # ------------------------------------------------------- failure handling
     section("A failed conversion never leaves stale output")
     swallowed = []
+    real_reporter = root.report_callback_exception
     root.report_callback_exception = lambda e, v, t: swallowed.append(e.__name__)
 
     app.set_input_text("XIC(Good_Tag)OTE(Also_Good);")
@@ -513,7 +515,7 @@ def run_tests(root):
           app.current_output.count("BST") == depth and app.last_error is None,
           app.current_output.count("BST"))
 
-    root.report_callback_exception = lambda e, v, t: None
+    root.report_callback_exception = real_reporter
 
     section("Warnings stay distinct from errors")
     app.set_input_text("SOR EXAMPLE_AOI Tag_A EOR")
@@ -659,8 +661,12 @@ def run_tests(root):
               open(out, "rb").read() == converter.SHS_FIXTURE)
         app.toggle_find(True)
         app.find_var.set("")
+
+        drag_and_drop_tests(root, app, tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+    problem_report_tests(root, app)
 
     section("Large routine and scroll sync")
     app.set_input_text(converter.CANON_NEUTRAL * 12)
@@ -684,6 +690,256 @@ def run_tests(root):
           nums[:3])
 
 
+def make_data_object(formats: dict[int, bytes]):
+    """An in-process OLE data object (the shell's own) holding HGLOBAL formats."""
+    import ctypes
+    from ctypes import wintypes as wt
+    shell32, k32 = ctypes.WinDLL("shell32"), ctypes.WinDLL("kernel32")
+    shell32.SHCreateDataObject.argtypes = [ctypes.c_void_p, wt.UINT, ctypes.c_void_p,
+                                           ctypes.c_void_p, ctypes.c_void_p,
+                                           ctypes.POINTER(ctypes.c_void_p)]
+    k32.GlobalAlloc.restype = k32.GlobalLock.restype = ctypes.c_void_p
+    k32.GlobalAlloc.argtypes = [wt.UINT, ctypes.c_size_t]
+    k32.GlobalLock.argtypes = k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    iid = ctypes.create_string_buffer(bytes.fromhex("0E01000000000000C000000000000046"), 16)
+    obj = ctypes.c_void_p()
+    shell32.SHCreateDataObject(None, 0, None, None, iid, ctypes.byref(obj))
+
+    class FORMATETC(ctypes.Structure):
+        _fields_ = [("cfFormat", wt.WORD), ("ptd", ctypes.c_void_p), ("dwAspect", wt.DWORD),
+                    ("lindex", wt.LONG), ("tymed", wt.DWORD)]
+
+    class STGMEDIUM(ctypes.Structure):
+        _fields_ = [("tymed", wt.DWORD), ("handle", ctypes.c_void_p),
+                    ("pUnkForRelease", ctypes.c_void_p)]
+
+    vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    set_data = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(FORMATETC),
+                                  ctypes.POINTER(STGMEDIUM), wt.BOOL)(vtbl[7])
+    for cf, payload in formats.items():
+        h = k32.GlobalAlloc(2, len(payload))
+        ctypes.memmove(k32.GlobalLock(h), payload, len(payload))
+        k32.GlobalUnlock(h)
+        set_data(obj, ctypes.byref(FORMATETC(cf, None, 1, -1, 1)),
+                 ctypes.byref(STGMEDIUM(1, h, None)), True)
+    return obj
+
+
+def drag_and_drop_tests(root, app, tmp):
+    import ctypes
+    from ctypes import wintypes as wt
+
+    section("Drag and drop")
+    target = app.drop_target
+    check("window is registered as a drop target", target is not None and target.hwnd)
+    if target is None:
+        return
+    ole32 = ctypes.WinDLL("ole32")
+    ole32.RegisterDragDrop.argtypes = [wt.HWND, ctypes.c_void_p]
+    hr = ole32.RegisterDragDrop(target.hwnd, target.pointer) & 0xFFFFFFFF
+    check("OLE already holds the registration", hr == 0x80040101, hex(hr))   # ALREADYREGISTERED
+
+    def call(index, *args):
+        vtbl = ctypes.cast(target.pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+        types = {3: [ctypes.c_void_p, wt.DWORD, ctypes.c_uint64, ctypes.POINTER(wt.DWORD)],
+                 6: [ctypes.c_void_p, wt.DWORD, ctypes.c_uint64, ctypes.POINTER(wt.DWORD)]}
+        fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types[index])(vtbl[index])
+        return fn(target.pointer, *args)
+
+    def drag(obj, allowed, drop=False):
+        effect = wt.DWORD(allowed)
+        call(3, obj, 1, 0, ctypes.byref(effect))
+        if drop:
+            effect = wt.DWORD(allowed)
+            call(6, obj, 0, 0, ctypes.byref(effect))
+        return effect.value
+
+    # Shaped like Studio's drag: an ANSI file list naming a scrap in a temp
+    # folder, plus the rung as plain text.
+    scrap = os.path.join(tmp, "RSLogix 5000 RLL Scrap 'XIC(Conveyor...'.shs")
+    with open(scrap, "wb") as fh:
+        fh.write(converter.SHS_ONE_RUNG)
+    hdrop = ((20).to_bytes(4, "little") + bytes(16) + scrap.encode("mbcs") + b"\0\0")
+    rung_text = "XIC(Conveyor[2].Ready)OTE(Conveyor[2].Run);".encode("utf-16-le") + b"\0\0"
+    studio_like = make_data_object({converter.CF_HDROP: hdrop,
+                                    converter.CF_UNICODETEXT: rung_text})
+    check("offers copy when the source allows copy or move",
+          drag(studio_like, 1 | 2 | 0x80000000) == 1)
+    check("refuses a move-only drag, so the source never deletes rungs",
+          drag(studio_like, 2) == 0)
+    check("refuses data with neither a file nor text",
+          drag(make_data_object({16: bytes(4)}), 1) == 0)                    # CF_LOCALE
+
+    app.set_input_text("XIC(old)OTE(old);")
+    effect = drag(studio_like, 1 | 2, drop=True)
+    check("drop reports a copy", effect == 1, effect)
+    os.remove(scrap)                      # Studio may delete its scrap after the drop
+    check("drop waits for the event loop", app.input_pane.get() == "XIC(old)OTE(old);")
+    settle(root)
+    lines = app.input_pane.get().split("\n")
+    check("a dropped Studio scrap loads its rung and comment",
+          lines == ["// START CONVEYOR 2", "XIC(Conveyor[2].Ready)OTE(Conveyor[2].Run);"],
+          lines)
+    check("status names the dropped file",
+          "1 rung(s) and 1 comment(s)" in app.status.cget("text")
+          and "dropped file RSLogix 5000 RLL Scrap" in app.status.cget("text"),
+          app.status.cget("text")[:70])
+
+    text_only = make_data_object({converter.CF_UNICODETEXT: "XIC(t1)OTE(t2);\0".encode("utf-16-le")})
+    drag(text_only, 1, drop=True)
+    settle(root)
+    check("dropped text replaces the input", app.input_pane.get() == "XIC(t1)OTE(t2);",
+          app.input_pane.get()[:40])
+    check("status says dropped text has no comments",
+          "had no comments" in app.status.cget("text"))
+
+    txt = os.path.join(tmp, "rungs.txt")
+    with open(txt, "w", encoding="utf-8") as fh:
+        fh.write("XIC(f1)OTE(f2);")
+    app.handle_drop([txt, scrap], b"XIC(f1)OTE(f2);", None)
+    check("several files: the first loads and the status says so",
+          app.input_pane.get() == "XIC(f1)OTE(f2);"
+          and "first of 2 dropped files" in app.status.cget("text"),
+          app.status.cget("text")[-40:])
+
+    # A real drag from another program reaches the drop target from *inside*
+    # Tk's event loop. Calling Tk there aborted the process ("Fatal Python
+    # error: PyEval_RestoreThread"), which the direct calls above cannot show.
+    # A native Windows timer delivers the drop the same way. If this regresses,
+    # the whole test run dies instead of printing a summary.
+    with open(scrap, "wb") as fh:
+        fh.write(converter.SHS_ONE_RUNG)
+    user32 = ctypes.WinDLL("user32")
+    user32.SetTimer.restype = ctypes.c_size_t
+    user32.SetTimer.argtypes = [wt.HWND, ctypes.c_size_t, wt.UINT, ctypes.c_void_p]
+    user32.KillTimer.argtypes = [wt.HWND, ctypes.c_size_t]
+    fired = []
+
+    def from_event_loop(hwnd, msg, timer_id, ticks):
+        user32.KillTimer(None, timer_id)
+        fired.append(drag(studio_like, 1 | 2, drop=True))
+
+    timer_proc = ctypes.WINFUNCTYPE(None, wt.HWND, wt.UINT, ctypes.c_size_t,
+                                    wt.DWORD)(from_event_loop)
+    app.set_input_text("XIC(old)OTE(old);")
+    user32.SetTimer(None, 0, 50, ctypes.cast(timer_proc, ctypes.c_void_p))
+    root.after(1000, root.quit)
+    root.tk.mainloop()                    # the real loop; tk.Tk.mainloop is patched
+    check("a drop delivered from inside the event loop loads without crashing",
+          fired == [1] and app.input_pane.get().startswith("// START CONVEYOR 2"),
+          (fired, app.input_pane.get()[:30]))
+
+
+def dialog_text(win) -> str:
+    """Every label's text in a dialog, joined."""
+    out, todo = [], [win]
+    while todo:
+        w = todo.pop()
+        todo.extend(w.winfo_children())
+        if w.winfo_class() == "TLabel":
+            out.append(str(w.cget("text")))
+    return "\n".join(out)
+
+
+def problem_report_tests(root, app):
+    section("Problem reports")
+    folder = converter.crash_dir()
+    check("tests use a temporary crash folder, not the real one",
+          folder.startswith(tempfile.gettempdir()), folder)
+    check("Tk errors go to the app's reporter",
+          root.report_callback_exception == app.report_callback_error)
+    own_log = os.path.join(folder, f"crash-{os.getpid()}.log")
+    check("this run has an armed, empty crash log",
+          os.path.exists(own_log) and os.path.getsize(own_log) == 0)
+
+    def boom():
+        return 1 / 0
+
+    app.after(0, boom)
+    root.update()
+    win = app.problem_dialog
+    check("an error in a GUI action opens a report", win is not None and win.winfo_exists())
+    text = dialog_text(win) if win is not None else ""
+    check("the report says the app is still running", "still running" in text)
+    check("the report names the error and where it happened",
+          "ZeroDivisionError: division by zero" in text and "Where: boom()" in text,
+          text[:120])
+    log = os.path.join(folder, converter.ERROR_LOG_NAME)
+    check("the error is saved to errors.log with its traceback",
+          os.path.exists(log) and "ZeroDivisionError" in open(log, encoding="utf-8").read()
+          and log in text)
+    boxes = [w for w in win.winfo_children()[0].winfo_children() if w.winfo_class() == "Text"]
+    check("the dialog shows the full traceback",
+          boxes and "Traceback (most recent call last)" in boxes[0].get("1.0", "end"))
+    win.destroy()
+    app.after(0, boom)                   # the same error again
+    root.update()
+    check("a repeat of the same error is logged but not shown again",
+          not app.problem_dialog.winfo_exists()
+          and open(log, encoding="utf-8").read().count("ZeroDivisionError: division") == 2)
+
+    fatal = ("Fatal Python error: PyEval_RestoreThread: the function must be called with "
+             "the GIL held\nPython runtime state: initialized\n\nCurrent thread 0x1 "
+             "(most recent call first):\n  File \"tkinter\\__init__.py\", line 1505 in mainloop\n")
+    with open(os.path.join(folder, "crash-99999.log"), "w", encoding="utf-8") as fh:
+        fh.write(fatal)
+    open(os.path.join(folder, "crash-99998.log"), "w").close()      # a clean exit's leftover
+    reports = converter.collect_crash_reports()
+    check("a crashed run's log becomes one crash report",
+          len(reports) == 1 and os.path.basename(reports[0][0]).startswith("Crash report ")
+          and reports[0][1] == fatal, [os.path.basename(r[0]) for r in reports])
+    check("empty logs are cleared, this run's live log is kept",
+          not os.path.exists(os.path.join(folder, "crash-99998.log"))
+          and not os.path.exists(os.path.join(folder, "crash-99999.log"))
+          and os.path.exists(own_log))
+    win = app.show_crash_reports(reports)
+    root.update()
+    text = dialog_text(win)
+    check("the next start explains the crash",
+          "closed unexpectedly" in text
+          and "What went wrong: Fatal Python error: PyEval_RestoreThread" in text, text[:140])
+    win.destroy()
+    check("crash summary finds Windows exceptions too",
+          converter.crash_summary("\nWindows fatal exception: access violation\n\nCurrent")
+          == "Windows fatal exception: access violation")
+
+    # A real hard crash, in a process with no console or std handles at all, as
+    # the --windowed exe runs when started from Explorer or a shortcut.
+    import subprocess
+    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    appdata = tempfile.mkdtemp(prefix="rungconv-appdata-")
+    try:
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESTDHANDLES
+        si.hStdInput = si.hStdOutput = si.hStdError = 0
+        child = subprocess.run(
+            [pythonw, os.path.abspath(converter.__file__), "--crash-test"],
+            env={**os.environ, "APPDATA": appdata}, startupinfo=si, close_fds=True,
+            timeout=60)
+        check("--crash-test ends the process the way the drop crash did",
+              child.returncode & 0xFFFFFFFF == 0xC0000409, hex(child.returncode & 0xFFFFFFFF))
+        real = converter.crash_dir
+        converter.crash_dir = lambda: os.path.join(appdata, "Studio5000RungConverter")
+        try:
+            found = converter.collect_crash_reports()
+        finally:
+            converter.crash_dir = real
+        check("a windowed crash leaves a report with Python's own message",
+              len(found) == 1 and converter.crash_summary(found[0][1]).startswith(
+                  "Fatal Python error: --crash-test"),
+              [converter.crash_summary(t) for _, t in found])
+    finally:
+        shutil.rmtree(appdata, ignore_errors=True)
+
+
+def settle(root, seconds=0.5):
+    """Run the event loop briefly, so the drop poll gets its turn."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        root.update()
+        time.sleep(0.01)
+
+
 def main() -> int:
     real_mainloop = tk.Tk.mainloop
 
@@ -697,10 +953,19 @@ def main() -> int:
             self.destroy()
 
     tk.Tk.mainloop = patched
+    crash_folder = tempfile.mkdtemp(prefix="rungconv-crash-")
+    real_crash_dir = converter.crash_dir
+    converter.crash_dir = lambda: crash_folder       # never touch the user's reports
     try:
         converter.launch_gui()
+        section("Clean exit")
+        check("a clean exit deletes this run's crash log",
+              not os.path.exists(os.path.join(crash_folder, f"crash-{os.getpid()}.log")),
+              os.listdir(crash_folder))
     finally:
         tk.Tk.mainloop = real_mainloop
+        converter.crash_dir = real_crash_dir
+        shutil.rmtree(crash_folder, ignore_errors=True)
 
     print("\n" + "-" * 62)
     if FAILURES:
