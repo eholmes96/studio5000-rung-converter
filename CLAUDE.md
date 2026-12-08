@@ -146,6 +146,18 @@ Flows in `App` that are easy to break:
   instructions: the known set wins, then the shape `^[A-Z]{2,4}[0-9]?$`. `LIMIT`, `TRUNC`,
   `TO_BCD` and `BCD_TO` fail that shape, so they must stay in the known set or they get folded
   into the previous instruction's operands.
+- `FIXED_OPERAND_COUNT` (192 entries, each with its page) stops those instructions at their
+  count. A surplus name-shaped token becomes an unknown instruction and a surplus of any
+  other shape stays an operand, and both warn with the rung number. Counts are the operand
+  counts in the neutral-text table of 1756-RM014E-EN-P (Nov 2026, supersedes RM014D; same
+  199 mnemonics), pp. 211–222. Extracted 2026-12-01 with `pdftotext` in three modes, which
+  agreed. Left out on purpose: `JSR`/`SBR`/`RET` (variable lists) and `CMP`/`CPT`/`FAL`/`FSC`
+  (unquoted-expression recovery needs the surplus tokens). A count that is too low splits
+  valid rungs. The self-test pins the table with spot formats and a SHA-256 fingerprint,
+  because the per-entry checks read their counts from the table and can't catch a wrong
+  one. Change an entry only from the manual, then update the fingerprint.
+- Rockwell's literature server returns 403 to scripts, so the user downloads the PDF by hand.
+  `pypdf` fails on the table pages; `pdftotext -layout` reads them.
 - In ASCII, an operand containing whitespace is wrapped in double quotes, and only then.
 - Never convert between v35 and v36 mnemonic spellings; reproduce whatever spelling came in.
 - Nesting deeper than `MAX_BRANCH_DEPTH` (100) raises `ConversionError`; the emitters are
@@ -202,8 +214,12 @@ Flows in `App` that are easy to break:
   Include comments off (to the right of Whole word); comments dark green above their rung. Alt
   shortcuts have an underlined letter: **C**opy output, Copy inpu**t**, **S**wap, **F**ormat
   rungs, **W**ord wrap, Fin**d** next, **R**eplace, Replace **a**ll. The menu bar deliberately has
-  no Alt mnemonics so Alt+F reaches Format rungs. Double-click selects up to
-  `space ( ) [ ] , ; " '`; `.` and `:` are deliberately not delimiters.
+  no Alt mnemonics so Alt+F reaches Format rungs. Double-click and Ctrl+Left/Right (±Shift)
+  share `WORD_DELIMITERS`: `space ( ) [ ] , ; " ' .`. `.` became a delimiter at their request
+  on 2026-12-08 (it used to be excluded); `:` is still deliberately not one. Ctrl+Right stops
+  at word ends, Ctrl+Left at word starts. Ctrl+Up/Down (±Shift) jump between rungs (numbered
+  lines; comment lines skipped). Ctrl+Shift+F is Ctrl+F plus the focused pane's one-line
+  selection in the Find field.
 - Update README whenever behaviour changes.
 
 ## Windows pitfalls
@@ -277,6 +293,7 @@ Not yet checked against a live Studio session:
 - Omitting `SOR` on rung 0.
 - Leaving space-free expressions unquoted.
 - `LIMIT`, `TRUNC`, `TO_BCD` and `BCD_TO` on real v36 routines (the test fixtures are synthetic).
+- The `FIXED_OPERAND_COUNT` split (an unregistered AOI after `XIC` etc.) on a real routine.
 
 ## After a transfer to a new account or machine
 

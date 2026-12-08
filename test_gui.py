@@ -310,14 +310,25 @@ def run_tests(root):
           word_at("SafetyZone") == "SafetyZone",
           word_at("SafetyZone"))
     check("array subscript is its own token", word_at("2].") == "2", word_at("2]."))
-    check("member path after the subscript",
-          word_at("QuickStopOK") == ".QuickStopOK", word_at("QuickStopOK"))
-    check("period is NOT a delimiter (whole dotted path when no subscript)",
-          word_at("_Drive1") == "_Drive1:I.Ready", word_at("_Drive1"))
-    check("colon is NOT a delimiter", word_at("I.Ready") == "_Drive1:I.Ready",
-          word_at("I.Ready"))
+    check("member name after the subscript, without its period",
+          word_at("QuickStopOK") == "QuickStopOK", word_at("QuickStopOK"))
+    check("period is a delimiter: base of a dotted path",
+          word_at("_Drive1") == "_Drive1:I", word_at("_Drive1"))
+    check("period is a delimiter: member of a dotted path",
+          word_at("Ready") == "Ready", word_at("Ready"))
+    check("colon is NOT a delimiter", word_at(":I.") == "_Drive1:I", word_at(":I."))
     check("clicking a bracket selects just it", word_at("[") == "[", word_at("["))
     check("clicking a paren selects just it", word_at("(") == "(", word_at("("))
+    check("clicking a period selects just it", word_at(".Q") == ".", word_at(".Q"))
+
+    app.set_input_text("BST XIC Pump_01_Motor.Run_Cmd_PB ONS")
+    app.do_convert()
+    root.update()
+    body = app.input_pane.get()
+    check("ASCII: middle of a dotted tag selects up to the period",
+          word_at("Motor") == "Pump_01_Motor", word_at("Motor"))
+    check("ASCII: member after the period", word_at("Cmd") == "Run_Cmd_PB",
+          word_at("Cmd"))
 
     app.set_input_text("SOR CPT Dest \"A / (B *100)\" EOR")
     app.do_convert()
@@ -329,6 +340,231 @@ def run_tests(root):
     check("double-click event selects, not the whole line",
           app.input_pane._on_double_click(
               type("E", (), {"x": 5, "y": 5})()) == "break")
+
+    # ---------------------------------------------------- Ctrl+Left / Right
+    section("Ctrl+Left/Right stop at the same word boundaries as double-click")
+
+    def jumps(pane, start, forward, count):
+        """Columns or indexes visited by `count` Ctrl+Arrow presses."""
+        seen, index = [], start
+        for _ in range(count):
+            index = (pane.next_word_end if forward else pane.prev_word_start)(index)
+            seen.append(index)
+        return seen
+
+    pane = app.input_pane
+    app.set_input_text("BST XIC Pump_01_Motor.HMI_Start_PB ONS")
+    app.do_convert()
+    root.update()
+    body = pane.get()
+    ends = [f"1.{body.index(w) + len(w)}"
+            for w in ("BST", "XIC", "Pump_01_Motor", "HMI_Start_PB", "ONS")]
+    check("ASCII: Ctrl+Right stops at each word end, the period included",
+          jumps(pane, "1.0", True, 5) == ends, jumps(pane, "1.0", True, 5))
+    starts = [f"1.{body.index(w)}"
+              for w in ("ONS", "HMI_Start_PB", "Pump_01_Motor", "XIC", "BST")]
+    check("ASCII: Ctrl+Left stops at each word start, the period included",
+          jumps(pane, "1.end", False, 5) == starts, jumps(pane, "1.end", False, 5))
+
+    app.set_input_text("XIC(Recipe[2].Enable)OTE(Local:2:O.Data);\nNOP();")
+    app.do_convert()
+    root.update()
+    body = pane.get().split("\n")[0]
+    ends = [f"1.{body.index(w) + len(w)}"
+            for w in ("XIC", "Recipe", "2]", "Enable", "OTE", "Local:2:O", "Data")]
+    ends[2] = f"1.{body.index('2]') + 1}"
+    check("Neutral: Ctrl+Right stops inside the rung, not at its end",
+          jumps(pane, "1.0", True, 7) == ends, jumps(pane, "1.0", True, 7))
+    check("Ctrl+Right crosses a line break to the next word",
+          pane.next_word_end("1.end") == "2.3", pane.next_word_end("1.end"))
+    check("Ctrl+Left crosses a line break to the previous word",
+          pane.prev_word_start("2.0") == f"1.{body.index('Data')}",
+          pane.prev_word_start("2.0"))
+    check("Ctrl+Right at the very end stays put",
+          pane.next_word_end("end-1c") == pane.text.index("end-1c"))
+    check("Ctrl+Left at the very start stays put", pane.prev_word_start("1.0") == "1.0")
+
+    # The real key bindings, in both panes (the output pane is read-only).
+    for which in (app.input_pane, app.output_pane):
+        text = which.text
+        text.focus_force()
+        root.update()
+        text.tag_remove("sel", "1.0", "end")
+        text.mark_set("insert", "1.0")
+        text.event_generate("<Control-Right>")
+        text.event_generate("<Control-Right>")
+        root.update()
+        moved = text.index("insert")
+        text.event_generate("<Control-Left>")          # back to the start of Recipe
+        root.update()
+        back = text.index("insert")
+        text.event_generate("<Control-Shift-Right>")
+        root.update()
+        sel = text.tag_ranges("sel")
+        picked = text.get(sel[0], sel[1]) if sel else ""
+        text.event_generate("<Control-Shift-Right>")
+        root.update()
+        sel = text.tag_ranges("sel")
+        grown = text.get(sel[0], sel[1]) if sel else ""
+        text.event_generate("<Control-Left>")
+        root.update()
+        cleared = not text.tag_ranges("sel")
+        name = "input" if which is app.input_pane else "output"
+        first = which.get().split("\n")[0]
+        check(f"{name} pane: Ctrl+Right twice lands after the second word",
+              moved == "1.10", f"{moved} in {first!r}")
+        check(f"{name} pane: Ctrl+Left lands on the start of that word",
+              back == "1.4", back)
+        check(f"{name} pane: Ctrl+Shift+Right from a word start selects just it",
+              picked == "Recipe", repr(picked))
+        check(f"{name} pane: a second Ctrl+Shift+Right grows the selection",
+              grown == "Recipe[2", repr(grown))
+        check(f"{name} pane: Ctrl+Left without Shift clears the selection", cleared)
+
+    # Double-click, then Ctrl+Shift+Right grows the selection from the word start.
+    app.set_input_text("XIC(Pump_01_Motor.HMI_Start_PB)OTE(Run);")
+    app.do_convert()
+    root.update()
+    pane.text.focus_force()
+    body = pane.get()
+    x, y, _w, _h = pane.text.bbox(f"1.{body.index('Motor')}")
+    pane._on_double_click(type("E", (), {"x": x + 1, "y": y + 1})())
+    pane.text.event_generate("<Control-Shift-Right>")
+    root.update()
+    sel = pane.text.tag_ranges("sel")
+    check("double-click then Ctrl+Shift+Right extends from the word start",
+          sel and pane.text.get(sel[0], sel[1]) == "Pump_01_Motor.HMI_Start_PB",
+          pane.text.get(sel[0], sel[1]) if sel else None)
+
+    # ------------------------------------------------------ Ctrl+Up / Down
+    section("Ctrl+Up/Down jump from rung to rung, skipping comment lines")
+    pane = app.input_pane
+    pane.set("XIC(A)OTE(B);\n// note for rung 1\n// second line\nXIC(C)OTE(D);\nNOP();")
+    root.update()
+    check("Ctrl+Down from mid-rung goes to the next rung's start",
+          pane.next_rung_start("1.5") == "4.0", pane.next_rung_start("1.5"))
+    check("Ctrl+Down from a comment line goes to its rung",
+          pane.next_rung_start("2.3") == "4.0", pane.next_rung_start("2.3"))
+    check("Ctrl+Down on the last rung goes to the end of the text",
+          pane.next_rung_start("5.0") == "5.6", pane.next_rung_start("5.0"))
+    check("Ctrl+Up from mid-rung goes to the start of this rung",
+          pane.prev_rung_start("4.7") == "4.0", pane.prev_rung_start("4.7"))
+    check("Ctrl+Up from a rung's start skips the comments to the rung above",
+          pane.prev_rung_start("4.0") == "1.0", pane.prev_rung_start("4.0"))
+    check("Ctrl+Up from a comment line goes to the rung above",
+          pane.prev_rung_start("3.4") == "1.0", pane.prev_rung_start("3.4"))
+    check("Ctrl+Up at the top stays put", pane.prev_rung_start("1.0") == "1.0")
+
+    app.wrap_var.set(True)
+    app.apply_wrap()
+    pane.set("XIC(A)" * 60 + "OTE(B);\nXIC(C)OTE(D);")
+    root.update()
+    check("a wrapped rung is passed in one jump",
+          pane.next_rung_start("1.0") == "2.0", pane.next_rung_start("1.0"))
+
+    app.set_input_text("XIC(A)OTE(B);XIC(C)OTE(D);NOP();")
+    app.do_convert(reformat=True)
+    root.update()
+    for which in (app.input_pane, app.output_pane):
+        text = which.text
+        name = "input" if which is app.input_pane else "output"
+        text.focus_force()
+        root.update()
+        text.tag_remove("sel", "1.0", "end")
+        text.mark_set("insert", "1.2")
+        text.event_generate("<Control-Down>")
+        root.update()
+        down = text.index("insert")
+        text.event_generate("<Control-Shift-Down>")
+        root.update()
+        sel = text.tag_ranges("sel")
+        picked = text.get(sel[0], sel[1]) if sel else ""
+        text.event_generate("<Control-Up>")
+        root.update()
+        up = text.index("insert")
+        check(f"{name} pane: Ctrl+Down key moves to the next rung", down == "2.0", down)
+        check(f"{name} pane: Ctrl+Shift+Down selects that whole rung",
+              picked == which.get().split("\n")[1] + "\n", repr(picked))
+        check(f"{name} pane: Ctrl+Up key goes back a rung and clears the selection",
+              up == "2.0" and not text.tag_ranges("sel"), up)
+
+    # ------------------------------------------------------------ Ctrl+Shift+F
+    section("Ctrl+Shift+F puts the selection in the Find field")
+    app.set_input_text(converter.CANON_NEUTRAL)
+    app.do_convert(reformat=True)
+    root.update()
+    app.find_var.set("previous term")
+    pane = app.input_pane
+    start = pane.text.search("QuickStopOK", "1.0", "end")
+    pane.text.tag_remove("sel", "1.0", "end")
+    pane.text.tag_add("sel", start, f"{start}+11c")
+    pane.text.focus_force()
+    root.update()
+    pane.text.event_generate("<Control-Shift-F>")
+    root.update()
+    check("selected text goes into the Find field", app.find_var.get() == "QuickStopOK",
+          app.find_var.get())
+    check("the Find field gets the keyboard focus",
+          str(root.tk.call("focus", "-lastfor", root)) == str(app.find_entry),
+          root.tk.call("focus", "-lastfor", root))
+    check("the field's text is selected, as with Ctrl+F",
+          app.find_entry.selection_present()
+          and app.find_entry.index("sel.first") == 0
+          and app.find_entry.index("sel.last") == len("QuickStopOK"))
+    check("the match count follows", app.match_label.cget("text") == "2 matches",
+          app.match_label.cget("text"))
+
+    out = app.output_pane.text
+    start = out.search("ResetLock", "1.0", "end")
+    pane.text.tag_remove("sel", "1.0", "end")
+    out.tag_remove("sel", "1.0", "end")
+    out.tag_add("sel", start, f"{start}+9c")
+    out.focus_force()
+    root.update()
+    out.event_generate("<Control-Shift-F>")
+    root.update()
+    check("works from the output pane too", app.find_var.get() == "ResetLock",
+          app.find_var.get())
+
+    start = pane.text.search("EStopsOK", "1.0", "end")
+    pane.text.tag_add("sel", start, f"{start}+8c")
+    out.focus_force()
+    root.update()
+    out.event_generate("<Control-Shift-F>")
+    root.update()
+    both = bool(pane.text.tag_ranges("sel")) and bool(out.tag_ranges("sel"))
+    check("with a selection in each pane, the focused pane's wins",
+          both and app.find_var.get() == "ResetLock",
+          f"both={both} find={app.find_var.get()!r}")
+    pane.text.focus_force()
+    root.update()
+    pane.text.event_generate("<Control-Shift-F>")
+    root.update()
+    check("... and from the other pane, that pane's",
+          app.find_var.get() == "EStopsOK", app.find_var.get())
+    pane.text.tag_remove("sel", "1.0", "end")
+    out.tag_remove("sel", "1.0", "end")
+    app.find_var.set("ResetLock")
+
+    out.tag_remove("sel", "1.0", "end")
+    pane.text.tag_add("sel", "1.0", "2.5")
+    pane.text.focus_force()
+    root.update()
+    pane.text.event_generate("<Control-Shift-F>")
+    root.update()
+    check("a selection over several lines leaves the Find field alone",
+          app.find_var.get() == "ResetLock", app.find_var.get())
+
+    pane.text.tag_remove("sel", "1.0", "end")
+    app.toggle_find(False)
+    pane.text.focus_force()
+    root.update()
+    pane.text.event_generate("<Control-Shift-F>")
+    root.update()
+    check("with nothing selected it acts like Ctrl+F",
+          app.find_visible and app.find_var.get() == "ResetLock"
+          and str(root.tk.call("focus", "-lastfor", root)) == str(app.find_entry))
+    app.find_var.set("")
 
     # ----------------------------------------------------------- accelerators
     section("Alt accelerators")
@@ -526,6 +762,33 @@ def run_tests(root):
           str(app.warn_label.cget("bg")) == "#fff4c2", app.warn_label.cget("bg"))
     check("AOI warning is not a failure", app.last_error is None)
     check("AOI token preserved", "EXAMPLE_AOI(Tag_A)" in app.current_output,
+          app.current_output)
+
+    section("Tag-shaped AOI after a one-operand instruction")
+    app.set_input_text("XIC Tag_A OTE Tag_B EOR SOR XIC Motor_On Example_Aoi_1 Tag_A Tag_B EOR")
+    app.do_convert(reformat=True)
+    root.update()
+    check("AOI split off, not folded into XIC",
+          app.current_output == "XIC(Tag_A)OTE(Tag_B);XIC(Motor_On)Example_Aoi_1(Tag_A,Tag_B);",
+          app.current_output)
+    check("input pane draws the AOI red", tags_at(app.input_pane, "Example_Aoi_1") == ["aoi"],
+          tags_at(app.input_pane, "Example_Aoi_1"))
+    check("output pane draws the AOI red", tags_at(app.output_pane, "Example_Aoi_1") == ["aoi"],
+          tags_at(app.output_pane, "Example_Aoi_1"))
+    banner = app.warn_label.cget("text")
+    check("banner names the rung and AOI_INSTRUCTIONS",
+          app.warn_label.winfo_ismapped() == 1 and "Rung 1: XIC takes 1 operand" in banner
+          and "AOI_INSTRUCTIONS" in banner, banner[:120])
+    check("still a warning, not a failure",
+          app.last_error is None and str(app.warn_label.cget("bg")) == "#fff4c2",
+          app.warn_label.cget("bg"))
+    app.set_input_text("TON T1 5000 0 Example_Aoi_1 Tag_A EOR")
+    app.do_convert(reformat=True)
+    root.update()
+    check("AOI split off after TON's three operands",
+          app.current_output == "TON(T1,5000,0)Example_Aoi_1(Tag_A);"
+          and tags_at(app.input_pane, "Example_Aoi_1") == ["aoi"]
+          and "Rung 0: TON takes 3 operands" in app.warn_label.cget("text"),
           app.current_output)
 
     section("Detection edge cases")

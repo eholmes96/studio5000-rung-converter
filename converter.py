@@ -26,6 +26,7 @@ Grounded in:
 from __future__ import annotations
 
 import bisect
+import hashlib
 import json
 import os
 import re
@@ -74,7 +75,8 @@ KNOWN_INSTRUCTIONS = [
 #
 # This matters ONLY for ASCII -> Neutral. An AOI name shaped like a tag -- with
 # underscores and lowercase, e.g. Example_Aoi_1 -- is otherwise read as an operand
-# and folded into the preceding instruction, silently and with no warning. Add
+# and folded into the preceding instruction, silently and with no warning (only
+# after an instruction in FIXED_OPERAND_COUNT is it caught and warned about). Add
 # every AOI your routines call and that stops happening.
 #
 # Left empty by default: the tool ships knowing only the standard Rockwell
@@ -143,6 +145,230 @@ EXPRESSION_OPERAND_INDEX = {
     "FSC": 4,
     "FAL": 5,
 }
+
+# Instructions that take a FIXED number of operands. Used only for ASCII ->
+# Neutral, to catch an unregistered tag-shaped AOI name being folded into the
+# instruction before it:
+#
+#     SOR XIC Motor_On Example_Aoi_1 Tag_A Tag_B EOR
+#
+# XIC takes one operand, so Example_Aoi_1 cannot be its second one. When a
+# surplus token is shaped like a Logix name (letters, digits, underscores, not
+# starting with a digit) it is read as the next instruction and a warning names
+# the rung. Otherwise it stays an operand and the warning still names the rung.
+#
+# Every entry is the operand count of that instruction's format in the
+# "Neutral text for ladder instructions" table of 1756-RM014E-EN-P (November
+# 2026, supersedes RM014D), pp. 211-222, with the page it is on. That table
+# lists the same 199 mnemonics as KNOWN_INSTRUCTIONS. Extracted 2026-12-01 and
+# cross-checked with three separate text extractions of the PDF.
+#
+# Seven are left out on purpose:
+#   JSR, SBR, RET  - their operand lists vary (input_1,...input_n).
+#   CMP, CPT, FAL, FSC - an unquoted expression arrives as extra tokens that
+#                    _rejoin_expression_operands puts back together.
+# The v36 spellings (MOVE, GT, ...) are not in the table, so they have no entry.
+#
+# A count that is too low would split valid rungs (always with a warning), so
+# change an entry only from the table.
+FIXED_OPERAND_COUNT = {
+    "ABL": 3,     # p. 211
+    "ABS": 2,     # p. 212
+    "ACB": 3,     # p. 212
+    "ACL": 3,     # p. 212
+    "ACS": 2,     # p. 212
+    "ADD": 3,     # p. 212
+    "AFI": 0,     # p. 212
+    "AHL": 5,     # p. 212
+    "ALMA": 5,    # p. 212
+    "ALMD": 5,    # p. 212
+    "AND": 3,     # p. 212
+    "ARD": 5,     # p. 212
+    "ARL": 5,     # p. 212
+    "ASN": 2,     # p. 212
+    "ATN": 2,     # p. 212
+    "AVC": 12,    # p. 212
+    "AVE": 6,     # p. 212
+    "AWA": 5,     # p. 212
+    "AWT": 5,     # p. 212
+    "BRK": 0,     # p. 212
+    "BSL": 4,     # p. 212
+    "BSR": 4,     # p. 213
+    "BTD": 5,     # p. 213
+    "CBCM": 14,   # p. 213
+    "CBIM": 11,   # p. 213
+    "CBSSM": 11,  # p. 213
+    "CLR": 1,     # p. 213
+    "CONCAT": 3,  # p. 213
+    "COP": 3,     # p. 213
+    "COS": 2,     # p. 213
+    "CPM": 10,    # p. 213
+    "CPS": 3,     # p. 213
+    "CROUT": 9,   # p. 213
+    "CSM": 8,     # p. 213
+    "CTD": 3,     # p. 213
+    "CTU": 3,     # p. 213
+    "DCM": 8,     # p. 213
+    "DCS": 10,    # p. 214
+    "DCSRT": 9,   # p. 214
+    "DCST": 11,   # p. 214
+    "DCSTL": 14,  # p. 214
+    "DCSTM": 15,  # p. 214
+    "DDT": 9,     # p. 214
+    "DEG": 2,     # p. 214
+    "DELETE": 4,  # p. 214
+    "DIN": 6,     # p. 214
+    "DIV": 3,     # p. 214
+    "DTOS": 2,    # p. 214
+    "DTR": 3,     # p. 214
+    "ENPEN": 6,   # p. 214
+    "EOT": 1,     # p. 214
+    "EPMS": 12,   # p. 214
+    "EQU": 2,     # p. 214
+    "ESTOP": 6,   # p. 215
+    "EVENT": 1,   # p. 215
+    "FBC": 9,     # p. 215
+    "FFL": 5,     # p. 215
+    "FFU": 5,     # p. 215
+    "FIND": 4,    # p. 215
+    "FLL": 3,     # p. 215
+    "FOR": 5,     # p. 215
+    "FPMS": 7,    # p. 215
+    "FRD": 2,     # p. 215
+    "FSBM": 19,   # p. 215
+    "GEQ": 2,     # p. 215
+    "GRT": 2,     # p. 215
+    "GSV": 4,     # p. 215
+    "INSERT": 4,  # p. 215
+    "IOT": 1,     # p. 215
+    "JMP": 1,     # p. 215
+    "JXR": 4,     # p. 215
+    "LBL": 1,     # p. 216
+    "LC": 8,      # p. 216
+    "LEQ": 2,     # p. 216
+    "LES": 2,     # p. 216
+    "LFL": 5,     # p. 216
+    "LFU": 5,     # p. 216
+    "LIM": 3,     # p. 216
+    "LN": 2,      # p. 216
+    "LOG": 2,     # p. 216
+    "LOWER": 2,   # p. 216
+    "MAAT": 2,    # p. 216
+    "MAFR": 2,    # p. 216
+    "MAG": 12,    # p. 216
+    "MAH": 2,     # p. 216
+    "MAHD": 4,    # p. 216
+    "MAJ": 12,    # p. 216
+    "MAM": 13,    # p. 216
+    "MAOC": 14,   # p. 216
+    "MAPC": 13,   # p. 217
+    "MAR": 6,     # p. 217
+    "MAS": 6,     # p. 217
+    "MASD": 2,    # p. 217
+    "MASR": 2,    # p. 217
+    "MATC": 8,    # p. 217
+    "MAW": 4,     # p. 217
+    "MCCD": 13,   # p. 217
+    "MCCM": 17,   # p. 217
+    "MCCP": 6,    # p. 217
+    "MCD": 12,    # p. 217
+    "MCLM": 14,   # p. 217
+    "MCR": 0,     # p. 217
+    "MCS": 6,     # p. 218
+    "MCSD": 2,    # p. 218
+    "MCSR": 2,    # p. 218
+    "MCSV": 6,    # p. 218
+    "MCT": 5,     # p. 218
+    "MCTP": 8,    # p. 218
+    "MDF": 2,     # p. 218
+    "MDO": 4,     # p. 218
+    "MDOC": 4,    # p. 218
+    "MDR": 2,     # p. 218
+    "MDW": 2,     # p. 218
+    "MEQ": 3,     # p. 218
+    "MGS": 3,     # p. 218
+    "MGSD": 2,    # p. 218
+    "MGSP": 2,    # p. 218
+    "MGSR": 2,    # p. 218
+    "MID": 4,     # p. 218
+    "MMVC": 10,   # p. 218
+    "MOD": 3,     # p. 218
+    "MOV": 2,     # p. 218
+    "MRAT": 2,    # p. 218
+    "MRHD": 3,    # p. 218
+    "MRP": 5,     # p. 218
+    "MSF": 2,     # p. 219
+    "MSG": 1,     # p. 219
+    "MSO": 2,     # p. 219
+    "MUL": 3,     # p. 219
+    "MVC": 9,     # p. 219
+    "MVM": 3,     # p. 219
+    "NEG": 2,     # p. 219
+    "NEQ": 2,     # p. 219
+    "NOP": 0,     # p. 219
+    "NOT": 2,     # p. 219
+    "ONS": 1,     # p. 219
+    "OR": 3,      # p. 219
+    "OSF": 2,     # p. 219
+    "OSR": 2,     # p. 219
+    "OTE": 1,     # p. 219
+    "OTL": 1,     # p. 219
+    "OTU": 1,     # p. 219
+    "PATT": 2,    # p. 219
+    "PCLF": 1,    # p. 219
+    "PCMD": 3,    # p. 219
+    "PDET": 1,    # p. 219
+    "PFL": 1,     # p. 219
+    "PID": 7,     # p. 219
+    "POVR": 3,    # p. 219
+    "PPD": 0,     # p. 219
+    "PRNP": 0,    # p. 220
+    "PSC": 0,     # p. 220
+    "PXRQ": 3,    # p. 220
+    "RAD": 2,     # p. 220
+    "RES": 1,     # p. 220
+    "RIN": 6,     # p. 220
+    "ROUT": 6,    # p. 220
+    "RTO": 3,     # p. 220
+    "RTOS": 2,    # p. 220
+    "SFP": 2,     # p. 220
+    "SFR": 2,     # p. 220
+    "SIN": 2,     # p. 220
+    "SIZE": 3,    # p. 220
+    "SMAT": 7,    # p. 220
+    "SQI": 6,     # p. 220
+    "SQL": 5,     # p. 220
+    "SQO": 6,     # p. 220
+    "SQR": 2,     # p. 220
+    "SRT": 5,     # p. 220
+    "SSV": 4,     # p. 220
+    "STD": 6,     # p. 220
+    "STOD": 2,    # p. 220
+    "STOR": 2,    # p. 221
+    "SUB": 3,     # p. 221
+    "SWPB": 3,    # p. 221
+    "TAN": 2,     # p. 221
+    "THRS": 8,    # p. 221
+    "THRSE": 10,  # p. 221
+    "TND": 0,     # p. 221
+    "TOD": 2,     # p. 221
+    "TOF": 3,     # p. 221
+    "TON": 3,     # p. 221
+    "TRN": 2,     # p. 221
+    "TSAM": 14,   # p. 221
+    "TSSM": 15,   # p. 221
+    "UID": 0,     # p. 221
+    "UIE": 0,     # p. 221
+    "UPPER": 2,   # p. 221
+    "XIC": 1,     # p. 221
+    "XIO": 1,     # p. 221
+    "XOR": 3,     # p. 222
+    "XPY": 3,     # p. 222
+}
+
+# A Logix tag or instruction name: letters, digits and underscores, not starting
+# with a digit. Only a token of this shape can be split off as an instruction.
+LOGIX_NAME_SHAPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 # ---------------------------------------------------------------------------
 # Structural tokens
@@ -276,16 +502,18 @@ def _operand_category(mnemonic: str, index: int, operand: str) -> str | None:
     return None
 
 
-# Characters that end a "word" for double-click selection.
+# Characters that end a "word", for double-click selection and for Ctrl+Left/Right
+# (with or without Shift) in both panes.
 #
-# Tcl on Windows defines a word as any run of non-whitespace, so double-clicking
-# anywhere in neutral text -- which has no spaces at all -- selects the entire
-# rung. These delimiters make a double-click grab one operand or mnemonic instead.
+# Tcl on Windows defines a word as any run of non-whitespace, so in neutral text --
+# which has no spaces at all -- Tk's own double-click selects the entire rung and
+# Ctrl+Right jumps over it. These delimiters stop both at one operand, mnemonic or
+# member name instead.
 #
-# '.' and ':' are deliberately NOT delimiters: a dotted member path and a module
-# address are each one thing you want to grab whole, e.g. selecting anywhere in
-# _Drive1:I.OutputCurrent should select all of it.
-WORD_DELIMITERS = frozenset(" \t\r\n()[],;\"'")
+# '.' is a delimiter by request, so each part of a member path is its own word:
+# Pump_01_Motor.HMI_Start_PB is two words. ':' is deliberately NOT one, so a module
+# address such as Local:1:I stays one word.
+WORD_DELIMITERS = frozenset(" \t\r\n()[],;\"'.")
 
 # A mnemonic looks like a short all-caps token, optionally with a trailing digit.
 MNEMONIC_SHAPE = re.compile(r"^[A-Z]{2,4}[0-9]?$")
@@ -647,6 +875,12 @@ def _tokenize_ascii(text: str, warnings: list[str]) -> list[tuple[str, str, int,
     return tokens
 
 
+def _operands_text(mnemonic: str) -> str:
+    """'1 operand' / '3 operands' for a FIXED_OPERAND_COUNT instruction."""
+    count = FIXED_OPERAND_COUNT[mnemonic]
+    return f"{count} operand" + ("" if count == 1 else "s")
+
+
 def _rejoin_expression_operands(elements: list, warnings: list[str]) -> None:
     """Repair an expression operand that arrived in ASCII without quotes.
 
@@ -728,6 +962,19 @@ def _parse_ascii(text: str) -> tuple[list[list], list[str], list[tuple[int, int,
             current = None
             forced_operands = 0
 
+    def is_surplus_operand() -> bool:
+        # True when the current instruction already has every operand it takes.
+        limit = FIXED_OPERAND_COUNT.get(current.mnemonic)
+        return limit is not None and len(current.operands) == limit
+
+    def warn_surplus(shown: str) -> None:
+        # The open rung is not in `rungs` yet, so its number is len(rungs).
+        warnings.append(
+            f"Rung {len(rungs)}: {current.mnemonic} takes "
+            f"{_operands_text(current.mnemonic)} but has more ({shown} is extra) "
+            f"- verify this rung."
+        )
+
     for kind, tok, start, end in _tokenize_ascii(text, warnings):
         if kind == "comment":
             spans.append((start, end, TAG_COMMENT))
@@ -744,6 +991,8 @@ def _parse_ascii(text: str) -> tuple[list[list], list[str], list[tuple[int, int,
                                 f"- passed through.")
                 target_stack[-1].append(Raw(tok))
             else:
+                if is_surplus_operand():
+                    warn_surplus(text[start:end])
                 current.operands.append(tok)
                 forced_operands = 0
             continue
@@ -828,6 +1077,25 @@ def _parse_ascii(text: str) -> tuple[list[list], list[str], list[tuple[int, int,
                 spans.append((start, end, TAG_AOI))
                 unknown.append(tok)
             else:
+                if is_surplus_operand():
+                    # In ASCII only an instruction can follow a complete one, so a
+                    # name here is almost certainly an Add-On Instruction missing
+                    # from the known set.
+                    if LOGIX_NAME_SHAPE.match(tok):
+                        warnings.append(
+                            f"Rung {len(rungs)}: {current.mnemonic} takes "
+                            f"{_operands_text(current.mnemonic)}, so {tok} after it "
+                            f"was read as an instruction. If {tok} is an Add-On "
+                            f"Instruction, add it to AOI_INSTRUCTIONS in converter.py "
+                            f"- verify this rung."
+                        )
+                        current = Instruction(tok, [])
+                        target_stack[-1].append(current)
+                        forced_operands = 0
+                        spans.append((start, end, TAG_AOI))
+                        unknown.append(tok)
+                        continue
+                    warn_surplus(tok)
                 category = _operand_category(current.mnemonic,
                                              len(current.operands), tok)
                 if category:
@@ -1667,6 +1935,93 @@ def selftest(verbose: bool = True) -> tuple[int, int, list[str]]:
     if not any("Unrecognized instruction" in w for w in warns):
         failures.append(f"expected an unrecognized-instruction warning, got {warns}")
 
+    # 13b. A tag-shaped AOI after a fixed-operand instruction is not folded into
+    #      it silently (bug found 2026-12-01: XIC(Motor_On,Example_Aoi_1,...)).
+    surplus_in = "XIC Tag_A OTE Tag_B EOR SOR XIC Motor_On Example_Aoi_1 Tag_A Tag_B EOR"
+    surplus = convert(surplus_in)
+    checks.append(("Tag-shaped AOI after XIC in a later rung is split off",
+                   surplus.output, "XIC(Tag_A)OTE(Tag_B);XIC(Motor_On)Example_Aoi_1(Tag_A,Tag_B);"))
+    if not any(w.startswith("Rung 1: XIC takes 1 operand") and "Example_Aoi_1" in w
+               and "AOI_INSTRUCTIONS" in w for w in surplus.warnings):
+        failures.append(f"split-off AOI raised no warning naming rung 1: {surplus.warnings}")
+    if not any("Unrecognized instruction(s): Example_Aoi_1" in w for w in surplus.warnings):
+        failures.append(f"split-off AOI missing from the unrecognized list: {surplus.warnings}")
+    if ("Example_Aoi_1", "aoi") not in _tagged(surplus_in, "ASCII"):
+        failures.append("split-off AOI is not highlighted as an AOI")
+    for mnemonic in ("XIC", "XIO", "OTE", "OTL", "OTU", "ONS", "TON", "MOV", "NOP"):
+        ops = [f"Op_{i}" for i in range(FIXED_OPERAND_COUNT.get(mnemonic, 0))]
+        checks.append((f"Tag-shaped AOI after {mnemonic} is split off",
+                       ascii_to_neutral(" ".join([mnemonic, *ops, "Example_Aoi_1 Tag_B EOR"])),
+                       f"{mnemonic}({','.join(ops)})Example_Aoi_1(Tag_B);"))
+    # Every entry: a full operand list raises nothing; one name more is split off.
+    for mnemonic, count in FIXED_OPERAND_COUNT.items():
+        ops = [f"Op_{i}" for i in range(count)]
+        full = convert(" ".join([mnemonic, *ops, "OTE Tag_B EOR"]))
+        if full.output != f"{mnemonic}({','.join(ops)})OTE(Tag_B);" or full.warnings:
+            failures.append(f"{mnemonic} with its {count} operand(s) misread: "
+                            f"{full.output} {full.warnings}")
+        if (ascii_to_neutral(" ".join([mnemonic, *ops, "Example_Aoi_1 Tag_B EOR"]))
+                != f"{mnemonic}({','.join(ops)})Example_Aoi_1(Tag_B);"):
+            failures.append(f"a tag-shaped AOI after {mnemonic} was not split off")
+    if len(FIXED_OPERAND_COUNT) != 192 or not set(FIXED_OPERAND_COUNT) <= set(KNOWN_INSTRUCTIONS):
+        failures.append(f"FIXED_OPERAND_COUNT should hold 192 RM014E instructions, "
+                        f"has {len(FIXED_OPERAND_COUNT)}")
+    # The checks above take their counts from the table, so they can't catch a
+    # wrong count. These can't be satisfied by editing the table alone.
+    # Formats copied from 1756-RM014E-EN-P pp. 211-222:
+    for fmt in ("XIC(data_bit)", "ONS(storage_bit)", "OSR(storage_bit,output_bit)",
+                "MOV(source,destination)", "TON(timer,preset,accum)",
+                "CTU(counter,preset,accum)", "RES(structure)", "AFI()",
+                "GSV(class_name,instance_name,attribute_name,destination)",
+                "FFL(source,FIFO,control,length,position)",
+                "PID(PID,process_variable,tieback,control_variable,pid_master_loop,"
+                "inhold_bit,inhold_value)"):
+        mnemonic, args = fmt[:-1].split("(")
+        want = len(args.split(",")) if args else 0
+        if FIXED_OPERAND_COUNT.get(mnemonic) != want:
+            failures.append(f"FIXED_OPERAND_COUNT[{mnemonic!r}] should be {want} "
+                            f"per RM014E {fmt}")
+    # Fingerprint of all 192 counts as extracted from RM014E on 2026-12-01. Any
+    # change to the table must come from the manual, and then update this.
+    fingerprint = hashlib.sha256(",".join(
+        f"{m}={n}" for m, n in sorted(FIXED_OPERAND_COUNT.items())).encode()).hexdigest()
+    if fingerprint != "7f63d773980a56d799123d7840dedb9b2a45f2ae6bb80b558092f7d5df274791":
+        failures.append("FIXED_OPERAND_COUNT differs from the counts extracted from "
+                        "RM014E; check the change against the manual, then update "
+                        f"the fingerprint to {fingerprint}")
+    # Variable operand lists and expression instructions must never get a count.
+    for mnemonic in ("JSR", "SBR", "RET", "CMP", "CPT", "FAL", "FSC"):
+        if mnemonic in FIXED_OPERAND_COUNT:
+            failures.append(f"{mnemonic} must not be in FIXED_OPERAND_COUNT")
+    checks.append(("JSR with parameters is not split",
+                   ascii_to_neutral("JSR Sub_A 2 In_1 In_2 Ret_1 EOR"),
+                   "JSR(Sub_A,2,In_1,In_2,Ret_1);"))
+    # A surplus that cannot be an instruction name stays an operand, but warns.
+    odd = convert("XIC Tag_A Zone[2].Bit OTE Tag_B EOR")
+    checks.append(("Surplus non-name operand is kept", odd.output,
+                   "XIC(Tag_A,Zone[2].Bit)OTE(Tag_B);"))
+    if not any(w.startswith("Rung 0: XIC takes 1 operand but has more (Zone[2].Bit")
+               for w in odd.warnings):
+        failures.append(f"surplus non-name operand raised no warning: {odd.warnings}")
+    if not any("XIC takes 1 operand but has more" in w
+               for w in convert('XIC Tag_A "B C" EOR').warnings):
+        failures.append("a surplus quoted operand raised no warning")
+    # Valid rungs raise no operand-count warning, and a registered AOI none at all.
+    for label, sample in (("canonical", CANON_ASCII), ("nested", NESTED_ASCII),
+                          ("expressions", EXPR_ASCII), ("CMP/FAL/FSC", EXPR2_ASCII),
+                          ("unquoted expressions", EXPR2_ASCII.replace('"', "")),
+                          ("noisy", _noisy_ascii()), ("highlight sample", hl_ascii)):
+        if any(" operand" in w and w.startswith("Rung ") for w in convert(sample).warnings):
+            failures.append(f"valid {label} ASCII raised an operand-count warning")
+    INSTRUCTION_SET.add("Example_Aoi_1")
+    try:
+        registered = convert("XIC Motor_On Example_Aoi_1 Tag_A Tag_B EOR")
+    finally:
+        INSTRUCTION_SET.discard("Example_Aoi_1")
+    checks.append(("Registered AOI after XIC converts with no warning",
+                   repr((registered.output, registered.warnings)),
+                   repr(("XIC(Motor_On)Example_Aoi_1(Tag_A,Tag_B);", []))))
+
     for label, got, want in checks:
         if got != want:
             failures.append(_diff(label, got, want))
@@ -2139,6 +2494,16 @@ def launch_gui() -> None:
                 self.text.config(state="disabled", background="#fafafa")
 
             self.text.bind("<Double-Button-1>", self._on_double_click)
+            for key, forward in (("Left", False), ("Right", True)):
+                self.text.bind(f"<Control-{key}>",
+                               lambda e, f=forward: self._on_word_key(f, False))
+                self.text.bind(f"<Control-Shift-{key}>",
+                               lambda e, f=forward: self._on_word_key(f, True))
+            for key, forward in (("Up", False), ("Down", True)):
+                self.text.bind(f"<Control-{key}>",
+                               lambda e, f=forward: self._on_rung_key(f, False))
+                self.text.bind(f"<Control-Shift-{key}>",
+                               lambda e, f=forward: self._on_rung_key(f, True))
             self.text.bind("<<Changed>>", lambda e: self._schedule_redraw())
             self.text.bind("<Configure>", lambda e: self._schedule_redraw())
             self.text.bind("<KeyRelease>", self._on_edit)
@@ -2253,9 +2618,90 @@ def launch_gui() -> None:
                 start, end = span
                 self.text.tag_add("sel", f"{line}.{start}", f"{line}.{end}")
                 self.text.mark_set("insert", f"{line}.{end}")
+                # Anchor the selection at the word's start, so Ctrl+Shift+Right
+                # after a double-click grows it instead of restarting mid-word.
+                anchor = self.text.tk.call("::tk::TextAnchor", str(self.text))
+                self.text.mark_set(anchor, f"{line}.{start}")
             else:
                 self.text.mark_set("insert", index)
             return "break"      # suppress Tk's own whole-rung word selection
+
+        # -- Ctrl+Left / Ctrl+Right ---------------------------------------
+        def next_word_end(self, index: str) -> str:
+            """Index just past the end of the next word after `index`.
+
+            Skips delimiters (line breaks included), then the word itself, so
+            Ctrl+Right stops at the end of each word and Ctrl+Shift+Right selects
+            exactly what a double-click on that word would."""
+            line, col = (int(part) for part in self.text.index(index).split("."))
+            last = int(self.text.index("end-1c").split(".")[0])
+            body = self.text.get(f"{line}.0", f"{line}.end")
+            while True:
+                while col < len(body) and body[col] in WORD_DELIMITERS:
+                    col += 1
+                if col < len(body) or line >= last:
+                    break
+                line, col = line + 1, 0
+                body = self.text.get(f"{line}.0", f"{line}.end")
+            while col < len(body) and body[col] not in WORD_DELIMITERS:
+                col += 1
+            return f"{line}.{col}"
+
+        def prev_word_start(self, index: str) -> str:
+            """Index of the start of the word before `index` (Ctrl+Left)."""
+            line, col = (int(part) for part in self.text.index(index).split("."))
+            body = self.text.get(f"{line}.0", f"{line}.end")
+            col = min(col, len(body))
+            while True:
+                while col > 0 and body[col - 1] in WORD_DELIMITERS:
+                    col -= 1
+                if col > 0 or line <= 1:
+                    break
+                line -= 1
+                body = self.text.get(f"{line}.0", f"{line}.end")
+                col = len(body)
+            while col > 0 and body[col - 1] not in WORD_DELIMITERS:
+                col -= 1
+            return f"{line}.{col}"
+
+        def _on_word_key(self, forward: bool, extend: bool):
+            target = (self.next_word_end if forward else self.prev_word_start)("insert")
+            # Tk's own helpers, as its class bindings use: TextKeySelect keeps the
+            # selection anchor, so Shift extends from where the selection began.
+            proc = "::tk::TextKeySelect" if extend else "::tk::TextSetCursor"
+            self.text.tk.call(proc, str(self.text), target)
+            return "break"      # suppress Tk's whitespace-only word jump
+
+        # -- Ctrl+Up / Ctrl+Down ------------------------------------------
+        # A rung is one pane line with a gutter number; comment lines above it
+        # are skipped. Under word wrap a long rung is still one line, so the jump
+        # passes all of its screen rows.
+        def next_rung_start(self, index: str) -> str:
+            """Start of the next rung below `index`, else the end of the text."""
+            line = int(self.text.index(index).split(".")[0])
+            numbers = self.rung_numbers()
+            for other in range(line + 1, len(numbers) + 1):
+                if numbers[other - 1] is not None:
+                    return f"{other}.0"
+            return self.text.index("end-1c")
+
+        def prev_rung_start(self, index: str) -> str:
+            """Start of the rung `index` is in if it's past that start (as with
+            Ctrl+Up in a word processor), else of the rung above, else 1.0."""
+            line, col = (int(part) for part in self.text.index(index).split("."))
+            numbers = self.rung_numbers()
+            if col > 0 and line <= len(numbers) and numbers[line - 1] is not None:
+                return f"{line}.0"
+            for other in range(line - 1, 0, -1):
+                if numbers[other - 1] is not None:
+                    return f"{other}.0"
+            return "1.0"
+
+        def _on_rung_key(self, forward: bool, extend: bool):
+            target = (self.next_rung_start if forward else self.prev_rung_start)("insert")
+            proc = "::tk::TextKeySelect" if extend else "::tk::TextSetCursor"
+            self.text.tk.call(proc, str(self.text), target)
+            return "break"      # suppress Tk's blank-line paragraph jump
 
         def set_wrap(self, wrap: bool) -> None:
             self.text.config(wrap="word" if wrap else "none")
@@ -2358,6 +2804,9 @@ def launch_gui() -> None:
             self.output_pane.sync_scroll = self.sync_var
 
             master.bind("<Control-f>", lambda e: self.toggle_find(True))
+            # Shift is named so that Caps Lock + Ctrl+F (keysym "F") isn't taken
+            # for this.
+            master.bind("<Control-Shift-F>", lambda e: (self.find_selection(), "break")[1])
             master.bind("<Control-h>", lambda e: self.toggle_find(True))
             master.bind("<Escape>", lambda e: self.toggle_find(False))
             master.bind("<Control-Alt-t>", lambda e: self.run_selftest())
@@ -3042,6 +3491,31 @@ def launch_gui() -> None:
                 self.input_pane.highlight_matches([])
                 self.output_pane.highlight_matches([])
                 self.input_pane.text.focus_set()
+
+        def selected_pane_text(self) -> str | None:
+            """The text selected in a pane, the focused pane first.
+
+            None when nothing is selected, or when the selection spans more than
+            one line: the Find field holds a single line."""
+            try:
+                focus = self.focus_get()
+            except KeyError:        # focus on a Tk-internal widget, e.g. a popdown
+                focus = None
+            panes = sorted((self.input_pane, self.output_pane),
+                           key=lambda pane: pane.text is not focus)
+            for pane in panes:
+                ranges = pane.text.tag_ranges("sel")
+                if ranges:
+                    chosen = pane.text.get(ranges[0], ranges[1])
+                    return chosen if chosen and "\n" not in chosen else None
+            return None
+
+        def find_selection(self) -> None:
+            """Ctrl+Shift+F: Ctrl+F, with the selected text put in the Find field."""
+            chosen = self.selected_pane_text()
+            if chosen is not None:
+                self.find_var.set(chosen)
+            self.toggle_find(True)
 
         def children_toolbar(self):
             return self.winfo_children()[0]

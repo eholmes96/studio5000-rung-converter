@@ -137,41 +137,52 @@ the clean fix if you plan to hand it around widely.
 | **Format rungs** | Re-lays the input out as one rung per line. Runs automatically on paste and on file load. |
 | **Word wrap** | **On by default.** Toggles wrapping in both panes; the gutter still numbers one entry per rung. |
 | **Sync scroll** | Locks the two panes' vertical scrolling together. |
-| **Find & Replace** | Open by default. Ctrl+F / Ctrl+H focuses the Find field; Esc hides the bar. |
+| **Find & Replace** | Open by default. Ctrl+F / Ctrl+H focuses the Find field; Ctrl+Shift+F does the same and puts the selected text in it; Esc hides the bar. |
 | **Load file…** | Opens a text file, or a Studio rung scrap (`.shs`) with its rung comments. |
 | **Drag and drop** | Drag rungs from a Studio routine onto the window to load them with their comments, the same as Load file. Files dragged from a folder load too, as does text dragged from another program. A drop replaces the input pane. |
 | **Save .shs for Studio…** | Saves the rungs *and their comments* as a `.shs` file to drag into a Studio routine. See [Keeping rung comments](#keeping-rung-comments). |
 
 The gutter numbers **rungs starting at 0**, matching Studio's own rung numbering.
 
-### Double-click selects one token, not the whole rung
+### Words: double-click and Ctrl+arrow keys
 
 Tcl on Windows defines a "word" as any run of non-whitespace. Neutral text has no
-whitespace at all, so Tk's own double-click would select an entire rung. Double-click is
-therefore handled directly, splitting on:
+whitespace at all, so Tk's own double-click would select an entire rung and Ctrl+Right would
+jump over it. Both are therefore handled directly, in both panes, with the same word
+boundaries:
 
 ```
-space  (  )  [  ]  ,  ;  "  '
+space  (  )  [  ]  ,  ;  "  '  .
 ```
 
-**`.` and `:` are deliberately not delimiters**, so a dotted member path or a module address
-selects as one unit — double-clicking anywhere in `_Drive1:I.OutputCurrent` grabs all of it.
-
-Square brackets *are* delimiters, as requested, which means a subscripted tag selects in
-three pieces:
+**`.` is a delimiter**, so each part of a member path is its own word. **`:` is not**, so a
+module address such as `Local:1:I` stays whole. A subscripted tag splits into pieces:
 
 | Double-click on | Selects |
 |---|---|
+| `Pump_01_Motor.HMI_Start_PB`, on `Motor` | `Pump_01_Motor` |
+| the same tag, on `Start` | `HMI_Start_PB` |
 | `SafetyZone[2].QuickStopOK` (base) | `SafetyZone` |
 | the `2` | `2` |
-| `QuickStopOK` | `.QuickStopOK` |
-| `_Drive1:I.Ready` (anywhere) | `_Drive1:I.Ready` |
+| `QuickStopOK` | `QuickStopOK` |
+| `_Drive1:I.Ready`, on `Drive1` | `_Drive1:I` |
 
-If you would rather a subscripted tag selected whole, remove `[` and `]` from
-`WORD_DELIMITERS` at the top of `converter.py` — one line.
+Clicking directly on a bracket, paren, comma or period selects just that character.
+Triple-click still selects the whole line, which is the whole rung. To change the
+boundaries, edit `WORD_DELIMITERS` at the top of `converter.py`; double-click and the arrow
+keys both follow it.
 
-Clicking directly on a bracket, paren or comma selects just that character. Triple-click
-still selects the whole line, which is the whole rung.
+| Keys | Moves the cursor to |
+|---|---|
+| `Ctrl+Right` | the end of the next word |
+| `Ctrl+Left` | the start of the previous word |
+| `Ctrl+Down` | the start of the next rung (comment lines are skipped) |
+| `Ctrl+Up` | the start of this rung, or of the rung above if already there |
+
+Add `Shift` to any of these to extend the selection instead. Starting from the beginning of
+a word, `Ctrl+Shift+Right` selects exactly what a double-click on it would; pressed again it
+takes in the delimiter and the next word. After a double-click, `Ctrl+Shift+Right` grows the
+selection from the start of the word that was clicked.
 
 ### Syntax colours
 
@@ -223,6 +234,9 @@ Alt accelerators match the underlined letter on each button, Office-style.
 | `Alt+D` | Fin**d** next |
 | `Alt+W` | **W**ord wrap on/off |
 | `Ctrl+F` / `Ctrl+H` | Focus the Find field |
+| `Ctrl+Shift+F` | Put the selected text in the Find field and focus it |
+| `Ctrl+Left` / `Ctrl+Right` | Previous / next word (add `Shift` to select) |
+| `Ctrl+Up` / `Ctrl+Down` | Previous / next rung (add `Shift` to select) |
 | `Esc` | Hide the Find & Replace bar |
 | `Ctrl+Alt+T` | Run the self-test |
 
@@ -370,9 +384,27 @@ the preceding instruction:
 XIC(Tank_Enable)Example_Aoi_1(A,B)   →  becomes  →  XIC(Tank_Enable,Example_Aoi_1,A,B)
 ```
 
-**And it happens silently** — the tool has no way to know it guessed wrong, so a mangled
-rung looks perfectly clean with no warning. That is the reason to fill the list in.
-Registering the name fixes the round-trip exactly.
+**After a few instructions it happens silently**: the tool can't tell it guessed wrong,
+so a mangled rung looks clean and raises no warning. That is the reason to fill the list
+in. Registering the name fixes the round-trip exactly.
+
+Most instructions are caught, though. 192 of the 199 standard instructions take a fixed
+number of operands, listed in the `FIXED_OPERAND_COUNT` table: `XIC` takes 1, `MOV` 2,
+`TON` 3, `NOP` 0, and so on. Once an instruction has all its operands, only an
+instruction can come next. So if the next token is shaped like a name, it is read as an
+instruction and drawn in red, and a warning names the rung:
+
+```
+SOR XIC Motor_On Example_Aoi_1 Tag_A Tag_B EOR
+  →  XIC(Motor_On)Example_Aoi_1(Tag_A,Tag_B);
+  ⚠  Rung 0: XIC takes 1 operand, so Example_Aoi_1 after it was read as an instruction.
+     If Example_Aoi_1 is an Add-On Instruction, add it to AOI_INSTRUCTIONS in converter.py
+     - verify this rung.
+```
+
+A surplus token that can't be a name, such as `Zone[2].Bit`, a number or a quoted
+string, stays an operand. It still warns: *"Rung N: XIC takes 1 operand but has more
+(... is extra) - verify this rung."* Either way, nothing is split or kept without a warning.
 
 Neutral → ASCII is unaffected either way, because the parentheses already say it's an
 instruction. If you only ever convert Neutral → ASCII, this list does nothing for you.
@@ -404,8 +436,11 @@ operand boundary has to be guessed:
    (`^[A-Z]{2,4}[0-9]?$`) is a mnemonic; anything containing `.` `[` `:` `_`, a digit, or
    lowercase, or longer than 4 characters, is an operand.
 4. A mnemonic **greedily consumes** following operand tokens until the next mnemonic or
-   structural keyword. This handles variable arity automatically — `XIC` takes 1, `OSF`
-   takes 2, `NOP` takes 0 — with no hard-coded operand counts.
+   structural keyword.
+5. Except that the 192 instructions in `FIXED_OPERAND_COUNT` stop at their operand
+   count from RM014E. A name-shaped token after that starts a new instruction, and anything else
+   stays an operand. Both cases raise a warning naming the rung (see
+   [Adding your Add-On Instructions](#adding-your-add-on-instructions-aois)).
 
 Anything that can't be classified confidently is still converted and never dropped, but is
 collected into the warning banner: *"Unrecognized instruction(s): X, Y — verify output."*
@@ -425,6 +460,13 @@ inferred from the sample:
     (1756-RM003 / 1756-RM018), the process & drives instructions (1756-RM006), the safety
     instructions, and the motion instructions (MOTION-RM002, formerly 1756-RM007).
   - The control-character escape table on p. 40.
+- **1756-RM014E-EN-P (November 2026)**, which supersedes RM014D. Its neutral-text table,
+  pp. 211–222, lists the same 199 mnemonics. Each of the 192 operand counts in
+  `FIXED_OPERAND_COUNT` is the number of operands in that instruction's format there
+  (for example `TON(timer,preset,accum)` on p. 221), and each entry names its page. Three
+  separate text extractions of the PDF agreed on every count. Left out: `JSR`, `SBR` and
+  `RET`, whose formats have a variable list (`input_1,...input_n`), and the four
+  expression instructions.
 
 ### Logix v36 renamed 16 instructions
 
@@ -589,6 +631,21 @@ are written only when the converter has no console, as with the exe. Run with
   ASCII is unaffected. If you hit this, the fix is to rename the tag or edit the affected
   rung by hand.
 
+- **An unregistered tag-shaped AOI is caught only after an instruction in
+  `FIXED_OPERAND_COUNT`.** It is still folded in with no warning after:
+  - `JSR`, `SBR` or `RET`, whose operand lists vary;
+  - `CMP`, `CPT`, `FAL` or `FSC`, whose surplus tokens are taken as an unquoted
+    expression;
+  - a v36 spelling such as `MOVE` or `GT`, since RM014E lists only the legacy names;
+  - another AOI.
+
+  Register your AOIs in `AOI_INSTRUCTIONS`.
+
+- **The operand counts come from RM014E (November 2026).** If a later firmware revision
+  adds an operand to an instruction, the converter would split a valid rung at that
+  operand. The rung-numbered warning still appears. Neutral input such as `XIC(a,b)`
+  isn't checked for operand count.
+
 - **An operand containing both a space and a double-quote character cannot be represented
   in ASCII.** Quoting is the mechanism that protects spaces, so an embedded `"` has nothing
   left to escape it — no escape convention for this is documented by Rockwell, and
@@ -612,7 +669,7 @@ are written only when the converter has no console, as with the exe. Run with
 
 ## What the self-test covers
 
-`python converter.py --selftest` runs 45 conversion checks plus format detection,
+`python converter.py --selftest` runs 58 conversion checks plus format detection,
 newline-free output, and AOI passthrough:
 
 - Both directions against the canonical paired fixture (a real safety routine, with the
@@ -640,6 +697,17 @@ newline-free output, and AOI passthrough:
 - **Logix v36 mnemonics**: all 32 spellings (16 legacy + 16 renamed) classify as
   instructions and raise no warning; `LIMIT`, `TRUNC`, `TO_BCD` and `BCD_TO` are asserted
   not to be folded into the preceding instruction; both spellings convert side by side.
+- **A tag-shaped AOI after a fixed-operand instruction** (`XIC Motor_On Example_Aoi_1
+  Tag_A Tag_B`) is split off as its own instruction. It is highlighted as an AOI, listed as
+  unrecognized, and named in a warning that gives the rung number. For each of the 192
+  entries in `FIXED_OPERAND_COUNT`, a full operand list converts with no warning and one
+  name more is split off. A surplus operand that can't be a name (`Zone[2].Bit`, a quoted
+  string) is kept but warned about. `JSR`, `SBR`, `RET`, `CMP`, `CPT`, `FAL` and `FSC`
+  are asserted to have no count, and a `JSR` with parameters is not split. The table
+  itself is pinned to RM014E by eleven formats copied from the manual and a fingerprint of
+  all 192 counts, so a changed count fails even though the per-entry checks would not. The
+  canonical, nested, expression (quoted and unquoted) and noisy fixtures raise no
+  operand-count warning, and a registered AOI raises none.
 - Zero-operand instructions (`NOP()AFI()TND();`).
 - RM014's leading-comma branch form.
 - Detection, including keyword-shaped tags inside operands (`XIC(SOR)OTE(BND);` is
@@ -652,8 +720,9 @@ newline-free output, and AOI passthrough:
   `rung`) reads and rebuilds byte for byte, and dropped file lists are read in both ANSI
   and Unicode.
 
-`python test_gui.py` adds the GUI side: loading a `.shs`, dark-green comment lines in both
-panes, a gutter that skips them, Include comments on and off for counting, highlighting,
+`python test_gui.py` adds the GUI side: a tag-shaped AOI after `XIC` and after `TON` drawn in red in both
+panes with the rung-numbered warning in the amber banner, loading a `.shs`, dark-green
+comment lines in both panes, a gutter that skips them, Include comments on and off for counting, highlighting,
 Find next, Replace and Replace all, and saving back byte for byte from either format. For
 drag and drop it calls the window's registered drop target the way Windows does, with a
 drag shaped like Studio's. It checks that a copy is offered and a move-only drag refused,
