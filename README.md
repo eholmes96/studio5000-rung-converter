@@ -7,7 +7,7 @@ auto-detection, an IDE-style rung gutter, and find & replace.
 Python 3.11+ / Tkinter (standard library only). No external dependencies, no network
 access, no telemetry.
 
-**Current version: 1.0.0.** The window title, **Help → About**, the exe's file properties
+**Current version: 1.0.1.** The window title, **Help → About**, the exe's file properties
 (right-click → Properties → Details) and `--version` all show it. See
 [Version history](#version-history).
 
@@ -134,6 +134,16 @@ the clean fix if you plan to hand it around widely.
 
 ## Using it
 
+Above the panes are three rows:
+
+1. **Toolbar**: Load file, Save output, Save .shs, Copy output, Copy input, Swap, Format
+   rungs, Clear, and the Find & Replace toggle on the right.
+2. **Find & Replace**: the Find and Replace fields, the **↔** button that swaps their text,
+   Find next, Replace, Replace all and the match counter.
+3. **Options**: every checkbox. Word wrap and Sync scroll, then the four Find & Replace
+   options (Highlight all, Case-sensitive, Whole word, Include comments), which hide with
+   the Find & Replace row.
+
 | Control | What it does |
 |---|---|
 | **Input pane** (left) | Paste or type here. Conversion is live, debounced ~250 ms. |
@@ -259,15 +269,17 @@ typing freely, the gutter is showing plain 0-based line numbers.
 ### Find & Replace
 
 Operates on the **input pane only**; the output updates indirectly through the normal
-conversion path. Fields: Find, Replace. Buttons: Find next, Replace, Replace all, with a
-live match counter. Checkboxes: **Case-sensitive**, **Whole word** (match bounded by
-non-word characters; plain substring otherwise), and **Include comments**.
+conversion path. Fields: Find, Replace. Buttons: **↔** (swaps the Find and Replace text;
+hover over it for a reminder), Find next, Replace, Replace all, with a live match counter.
+The checkboxes are on the options row below: **Highlight all**, **Case-sensitive**,
+**Whole word** (match bounded by non-word characters; plain substring otherwise), and
+**Include comments**. They hide when the Find & Replace row is hidden.
 
 **Include comments** (off by default). Off, Find & Replace skips the `//` comment lines
 entirely: they are not counted, highlighted, found or replaced, so renaming a tag changes
 only the logic. Tick it to search and replace inside comments as well.
 
-**Highlight all** (on by default, leftmost checkbox). Every occurrence of the find term gets
+**Highlight all** (on by default, the first Find & Replace option). Every occurrence of the find term gets
 a grey background; the **active** match keeps the normal blue selection. So you can see at a
 glance that a tag appears five times, while still knowing which one **Replace** will act on
 — Replace only ever touches the blue one.
@@ -752,6 +764,13 @@ Any round-trip mismatch is reported as a failure with a character-level diff.
 Versions follow MAJOR.MINOR.PATCH: PATCH for fixes, MINOR for new features, MAJOR for
 changes that alter what existing input converts to. Each version is tagged in git as
 `v<version>`.
+
+### 1.0.1 — 2026-12-23
+
+- The toolbar is now three rows: buttons, then Find & Replace, then every checkbox
+  (Word wrap, Sync scroll and the four Find & Replace options, which hide with the Find &
+  Replace row).
+- A **↔** button after the Replace field swaps the Find and Replace text.
 
 ### 1.0.0 — 2026-12-23
 

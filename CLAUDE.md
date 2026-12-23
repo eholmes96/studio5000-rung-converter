@@ -212,6 +212,12 @@ Flows in `App` that are easy to break:
   them before they go into a fixture, the README, a commit message or an issue.
 - Prefers answers researched from Rockwell's own documentation. When a source and real behaviour
   disagree, document it in README's Sources section.
+- Layout they chose (2026-12-23): three rows above the panes. Row 1 `self.toolbar` (buttons
+  only), row 2 `self.findbar` (fields, the ↔ swap-fields button right after Replace, Find
+  next/Replace/Replace all, counter), row 3 `self.optionsbar` (every checkbox: Word wrap, Sync
+  scroll, then `self.find_options` holding the four find checkboxes, which `toggle_find` packs
+  and forgets with the find bar). ↔ rather than ⇄ because Segoe UI draws ⇄ like `=` at button
+  size. Its hover text comes from `HoverHint`.
 - UI defaults they chose: Find & Replace open; Highlight all, Word wrap and Sync scroll on;
   Include comments off (to the right of Whole word); comments dark green above their rung. Alt
   shortcuts have an underlined letter: **C**opy output, Copy inpu**t**, **S**wap, **F**ormat
@@ -264,7 +270,7 @@ Flows in `App` that are easy to break:
 
 ## Versions
 
-- Current version: **1.0.0** (2026-12-23, the first numbered one). Semantic versioning: PATCH
+- Current version: **1.0.1** (2026-12-23). 1.0.0 was the first numbered one, the same day. Semantic versioning: PATCH
   for fixes, MINOR for features, MAJOR when existing input would convert differently.
 - The number lives in `__version__` (top of `converter.py`) and twice in `version_info.txt`
   (`filevers`/`prodvers` tuples and the `FileVersion`/`ProductVersion` strings). `test_gui.py`
@@ -292,7 +298,6 @@ Minor:
   keyword visible and misdetect the format.
 - `_ascii_tokens` splits `Raw` pass-through text on whitespace, though README says it passes
   through untouched.
-- `children_toolbar()` assumes the toolbar is `winfo_children()[0]`.
 - The self-test computes `total = len(checks) + 3`, which under-reports how many checks ran.
 - `ProxyText._proxy` swallows every `TclError`.
 - An unterminated `'string` literal swallows the rung's terminating `;`.

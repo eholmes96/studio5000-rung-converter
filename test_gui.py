@@ -593,11 +593,101 @@ def run_tests(root):
              if "RM014D" in line and ("print(" in line or "f\"" in line)]
     check("no printed or displayed text cites RM014D", not stale, stale)
 
+    # ------------------------------------------------------------- layout rows
+    section("Three rows: toolbar, Find & Replace, options")
+    import tkinter.ttk as ttk_rows
+
+    def boxes_in(frame):
+        found = []
+        for w in frame.pack_slaves():
+            if isinstance(w, ttk_rows.Checkbutton):
+                found.append(str(w.cget("text")))
+            elif isinstance(w, ttk_rows.Frame):
+                found.extend(boxes_in(w))
+        return found
+
+    app.toggle_find(True)
+    root.update()
+    rows = [w for w in app.pack_slaves() if w in (app.toolbar, app.findbar, app.optionsbar)]
+    check("rows are packed toolbar, find bar, options", rows ==
+          [app.toolbar, app.findbar, app.optionsbar], rows)
+    check("no checkboxes left on the toolbar", boxes_in(app.toolbar) == [],
+          boxes_in(app.toolbar))
+    check("no checkboxes left on the find bar", boxes_in(app.findbar) == [],
+          boxes_in(app.findbar))
+    want = ["Word wrap", "Sync scroll", "Highlight all", "Case-sensitive",
+            "Whole word", "Include comments"]
+    check("options row holds all six checkboxes in order",
+          boxes_in(app.optionsbar) == want, boxes_in(app.optionsbar))
+    check("options row is on screen below the find bar",
+          app.optionsbar.winfo_ismapped()
+          and app.optionsbar.winfo_y() > app.findbar.winfo_y() > app.toolbar.winfo_y(),
+          (app.toolbar.winfo_y(), app.findbar.winfo_y(), app.optionsbar.winfo_y()))
+
+    app.toggle_find(False)
+    root.update()
+    check("hiding Find & Replace hides its four options",
+          not app.find_options.winfo_ismapped() and not app.findbar.winfo_ismapped())
+    check("... but Word wrap and Sync scroll stay",
+          app.optionsbar.winfo_ismapped()
+          and boxes_in(app.optionsbar) == ["Word wrap", "Sync scroll"],
+          boxes_in(app.optionsbar))
+    app.toggle_find(True)
+    root.update()
+    rows = [w for w in app.pack_slaves() if w in (app.toolbar, app.findbar, app.optionsbar)]
+    check("showing it again restores the row order",
+          rows == [app.toolbar, app.findbar, app.optionsbar]
+          and boxes_in(app.optionsbar) == want, (rows, boxes_in(app.optionsbar)))
+
+    # ------------------------------------------------------- swap find/replace
+    section("↔ swaps the Find and Replace text")
+    slaves = app.findbar.pack_slaves()
+    check("↔ sits right after the Replace field",
+          slaves.index(app.swap_fields_button) == slaves.index(app.repl_combo) + 1,
+          [str(w.cget("text")) if "text" in w.keys() else w.winfo_class() for w in slaves])
+    app.set_input_text(converter.CANON_NEUTRAL)
+    app.do_convert(reformat=True)
+    root.update()
+    app.find_var.set("QuickStopOK")
+    app.repl_var.set("ResetLock")
+    app.swap_fields_button.invoke()
+    root.update()
+    check("Find gets the Replace text", app.find_var.get() == "ResetLock", app.find_var.get())
+    check("Replace gets the Find text", app.repl_var.get() == "QuickStopOK", app.repl_var.get())
+    expected = sum(1 for _ in app._matches(app._pattern(), app.input_pane.get()))
+    check("the match count follows the new Find text",
+          app.match_label.cget("text") == f"{expected} match{'' if expected == 1 else 'es'}",
+          app.match_label.cget("text"))
+    app.swap_fields_button.invoke()
+    check("swapping twice restores both fields",
+          (app.find_var.get(), app.repl_var.get()) == ("QuickStopOK", "ResetLock"))
+    app.repl_var.set("")
+    app.swap_fields_button.invoke()
+    check("an empty Replace field swaps too",
+          (app.find_var.get(), app.repl_var.get()) == ("", "QuickStopOK"))
+    app.find_var.set("")
+    app.repl_var.set("")
+
+    # The hover hint: show() opens a small window with the text, hide() removes it.
+    hint = app.swap_fields_hint
+    hint.show()
+    root.update()
+    shown = hint.window is not None and any(
+        str(w.cget("text")) == "Swap the Find and Replace text"
+        for w in hint.window.winfo_children())
+    check("hovering ↔ shows what it does", shown)
+    hint.hide()
+    root.update()
+    check("leaving ↔ removes the hint", hint.window is None)
+    hint._schedule()
+    hint.hide()
+    check("leaving before the delay cancels the hint", hint._job is None and hint.window is None)
+
     # ----------------------------------------------------------- accelerators
     section("Alt accelerators")
     import tkinter.ttk as ttk_
     labels = {}
-    for frame in (app.winfo_children()[0], app.findbar):
+    for frame in (app.toolbar, app.findbar, app.optionsbar, app.find_options):
         for w in frame.winfo_children():
             if isinstance(w, (ttk_.Button, ttk_.Checkbutton)):
                 try:
@@ -878,7 +968,7 @@ def run_tests(root):
               open(out, "rb").read() == converter.SHS_FIXTURE)
 
         section("Find & Replace and comments")
-        boxes = [w.cget("text") for w in app.findbar.pack_slaves()
+        boxes = [w.cget("text") for w in app.find_options.pack_slaves()
                  if w.winfo_class() == "TCheckbutton"]
         check("Include comments sits right of Whole word",
               "Include comments" in boxes

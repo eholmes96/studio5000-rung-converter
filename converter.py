@@ -38,7 +38,7 @@ APP_TITLE = "Studio 5000 Neutral <-> ASCII Rung Converter"
 # Semantic versioning. When it changes, change version_info.txt (the exe's file
 # properties) to match -- test_gui.py checks the two agree -- then tag the commit
 # v<version>.
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 # ---------------------------------------------------------------------------
 # USER-EDITABLE INSTRUCTION SET
@@ -2767,6 +2767,43 @@ def launch_gui() -> None:
                 lineno += 1
                 index = f"{lineno}.0"
 
+    class HoverHint:
+        """A small tooltip shown while the pointer rests on a widget."""
+
+        DELAY_MS = 500
+
+        def __init__(self, widget, text: str):
+            self.widget, self.text = widget, text
+            self.window = None
+            self._job = None
+            widget.bind("<Enter>", self._schedule, add="+")
+            widget.bind("<Leave>", self.hide, add="+")
+            widget.bind("<ButtonPress>", self.hide, add="+")
+
+        def _schedule(self, _event=None):
+            self.hide()
+            self._job = self.widget.after(self.DELAY_MS, self.show)
+
+        def show(self):
+            self._job = None
+            if self.window is not None or not self.widget.winfo_ismapped():
+                return
+            x = self.widget.winfo_rootx()
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 2
+            self.window = tk.Toplevel(self.widget)
+            self.window.wm_overrideredirect(True)
+            self.window.wm_geometry(f"+{x}+{y}")
+            tk.Label(self.window, text=self.text, background="#ffffe1",
+                     relief="solid", borderwidth=1, padx=4, pady=1).pack()
+
+        def hide(self, _event=None):
+            if self._job is not None:
+                self.widget.after_cancel(self._job)
+                self._job = None
+            if self.window is not None:
+                self.window.destroy()
+                self.window = None
+
     class App(ttk.Frame):
         def __init__(self, master):
             super().__init__(master, padding=6)
@@ -2800,6 +2837,7 @@ def launch_gui() -> None:
 
             self._build_toolbar()
             self._build_findbar()
+            self._build_optionsbar()
             self._build_panes()
             self._build_status()
             self._build_menu(master)
@@ -2850,6 +2888,7 @@ def launch_gui() -> None:
         def _build_toolbar(self):
             bar = ttk.Frame(self)
             bar.pack(fill="x", pady=(0, 4))
+            self.toolbar = bar
             ttk.Button(bar, text="Load file…", command=self.load_file).pack(side="left")
             ttk.Button(bar, text="Save output…", command=self.save_file).pack(side="left", padx=(4, 0))
             ttk.Button(bar, text="Save .shs for Studio…",
@@ -2866,12 +2905,31 @@ def launch_gui() -> None:
             ttk.Button(bar, text="Format rungs", underline=0,
                        command=self.format_input).pack(side="left", padx=(4, 0))
             ttk.Button(bar, text="Clear", command=self.clear).pack(side="left", padx=(4, 0))
-            ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
+            ttk.Button(bar, text="Find & Replace",
+                       command=lambda: self.toggle_find()).pack(side="right")
+
+        def _build_optionsbar(self):
+            """Third row: every option checkbox. The Find & Replace options sit in
+            their own frame, which hides and shows with the find bar."""
+            bar = ttk.Frame(self)
+            bar.pack(fill="x", pady=(0, 4))
+            self.optionsbar = bar
             ttk.Checkbutton(bar, text="Word wrap", underline=0, variable=self.wrap_var,
                             command=self.apply_wrap).pack(side="left")
             ttk.Checkbutton(bar, text="Sync scroll", variable=self.sync_var).pack(side="left", padx=(6, 0))
-            ttk.Button(bar, text="Find & Replace",
-                       command=lambda: self.toggle_find()).pack(side="right")
+
+            self.find_options = ttk.Frame(bar)
+            self.find_options.pack(side="left")
+            ttk.Separator(self.find_options, orient="vertical").pack(side="left", fill="y", padx=8)
+            ttk.Checkbutton(self.find_options, text="Highlight all",
+                            variable=self.hilite_var,
+                            command=self.refresh_find_highlight).pack(side="left")
+            ttk.Checkbutton(self.find_options, text="Case-sensitive",
+                            variable=self.case_var, command=self.update_match_count).pack(side="left", padx=(6, 0))
+            ttk.Checkbutton(self.find_options, text="Whole word",
+                            variable=self.word_var, command=self.update_match_count).pack(side="left", padx=(6, 0))
+            ttk.Checkbutton(self.find_options, text="Include comments",
+                            variable=self.comments_var, command=self.update_match_count).pack(side="left", padx=(6, 0))
 
         def _build_findbar(self):
             self.findbar = ttk.Frame(self)
@@ -2889,9 +2947,15 @@ def launch_gui() -> None:
             ttk.Label(self.findbar, text="Replace:").pack(side="left")
             e2 = ttk.Combobox(self.findbar, textvariable=self.repl_var, width=24,
                               values=self.repl_history)
-            e2.pack(side="left", padx=(4, 8))
+            e2.pack(side="left", padx=(4, 4))
             e2.bind("<Return>", lambda e: self.replace_one())
             self.repl_combo = e2
+
+            self.swap_fields_button = ttk.Button(self.findbar, text="↔", width=3,
+                                                 command=self.swap_find_replace)
+            self.swap_fields_button.pack(side="left", padx=(0, 8))
+            self.swap_fields_hint = HoverHint(self.swap_fields_button,
+                                              "Swap the Find and Replace text")
 
             ttk.Button(self.findbar, text="Find next", underline=3,
                        command=self.find_next).pack(side="left")
@@ -2899,15 +2963,6 @@ def launch_gui() -> None:
                        command=self.replace_one).pack(side="left", padx=(4, 0))
             ttk.Button(self.findbar, text="Replace all", underline=8,
                        command=self.replace_all).pack(side="left", padx=(4, 0))
-            ttk.Checkbutton(self.findbar, text="Highlight all",
-                            variable=self.hilite_var,
-                            command=self.refresh_find_highlight).pack(side="left", padx=(8, 0))
-            ttk.Checkbutton(self.findbar, text="Case-sensitive",
-                            variable=self.case_var, command=self.update_match_count).pack(side="left", padx=(4, 0))
-            ttk.Checkbutton(self.findbar, text="Whole word",
-                            variable=self.word_var, command=self.update_match_count).pack(side="left", padx=(4, 0))
-            ttk.Checkbutton(self.findbar, text="Include comments",
-                            variable=self.comments_var, command=self.update_match_count).pack(side="left", padx=(4, 0))
             self.match_label = ttk.Label(self.findbar, text="", foreground="#555")
             self.match_label.pack(side="left", padx=(10, 0))
             ttk.Button(self.findbar, text="✕",
@@ -3489,8 +3544,8 @@ def launch_gui() -> None:
             show = (not self.find_visible) if show is None else show
             if show:
                 if not self.find_visible:
-                    self.findbar.pack(fill="x", pady=(0, 4),
-                                      after=self.children_toolbar())
+                    self.findbar.pack(fill="x", pady=(0, 4), after=self.toolbar)
+                    self.find_options.pack(side="left")
                     self.find_visible = True
                 # Ctrl+F on an already-open bar focuses the field, as editors do.
                 self.find_entry.focus_set()
@@ -3498,6 +3553,7 @@ def launch_gui() -> None:
                 self.update_match_count()
             elif not show and self.find_visible:
                 self.findbar.pack_forget()
+                self.find_options.pack_forget()
                 self.find_visible = False
                 self.input_pane.text.tag_remove("sel", "1.0", "end")
                 self.input_pane.highlight_matches([])
@@ -3529,8 +3585,11 @@ def launch_gui() -> None:
                 self.find_var.set(chosen)
             self.toggle_find(True)
 
-        def children_toolbar(self):
-            return self.winfo_children()[0]
+        def swap_find_replace(self) -> None:
+            """The ↔ button: exchange the Find and Replace text."""
+            find, replace = self.find_var.get(), self.repl_var.get()
+            self.repl_var.set(find)
+            self.find_var.set(replace)      # its trace updates the count and highlights
 
         HISTORY_LIMIT = 20
 
