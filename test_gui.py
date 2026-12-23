@@ -24,6 +24,7 @@ import tempfile
 import time
 import traceback
 import tkinter as tk
+from tkinter import font as tkfont
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -615,9 +616,9 @@ def run_tests(root):
           boxes_in(app.toolbar))
     check("no checkboxes left on the find bar", boxes_in(app.findbar) == [],
           boxes_in(app.findbar))
-    want = ["Word wrap", "Sync scroll", "Highlight all", "Case-sensitive",
+    want = ["Batch Replace", "Word wrap", "Sync scroll", "Highlight all", "Case-sensitive",
             "Whole word", "Include comments"]
-    check("options row holds all six checkboxes in order",
+    check("options row holds all seven checkboxes in order",
           boxes_in(app.optionsbar) == want, boxes_in(app.optionsbar))
     check("options row is on screen below the find bar",
           app.optionsbar.winfo_ismapped()
@@ -628,9 +629,9 @@ def run_tests(root):
     root.update()
     check("hiding Find & Replace hides its four options",
           not app.find_options.winfo_ismapped() and not app.findbar.winfo_ismapped())
-    check("... but Word wrap and Sync scroll stay",
+    check("... but Batch Replace, Word wrap and Sync scroll stay",
           app.optionsbar.winfo_ismapped()
-          and boxes_in(app.optionsbar) == ["Word wrap", "Sync scroll"],
+          and boxes_in(app.optionsbar) == ["Batch Replace", "Word wrap", "Sync scroll"],
           boxes_in(app.optionsbar))
     app.toggle_find(True)
     root.update()
@@ -1046,6 +1047,8 @@ def run_tests(root):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+    batch_tests(root, app)
+
     problem_report_tests(root, app)
 
     section("Large routine and scroll sync")
@@ -1068,6 +1071,1148 @@ def run_tests(root):
           nums and nums[0] != "0"
           and nums == [str(int(nums[0]) + k) for k in range(len(nums))],
           nums[:3])
+
+
+# ----------------------------------------------------------------- batch replace
+NEUTRAL_2 = "XIC(VFD_101.Run)OTE(Motor_1);XIC(Motor_1)OTE(Lamp_1);"
+ASCII_2 = "XIC VFD_101.Run OTE Motor_1 EOR SOR XIC Motor_1 OTE Lamp_1 EOR"
+
+
+def batch_tests(root, app):
+    """Batch Replace, driven as a user would. The clipboard is put back after."""
+    try:
+        saved = root.clipboard_get()
+    except tk.TclError:
+        saved = None
+    table = app.batch_table
+    real_popup = table._popup
+    try:
+        root.focus_force()
+        batch_layout_tests(root, app, table)
+        batch_colour_tests(root, app, table)
+        batch_grid_tests(root, app, table)
+        batch_menu_tests(root, app, table)
+        batch_copy_tests(root, app, table)
+        batch_copy_all_tests(root, app, table)
+        batch_preview_tests(root, app, table)
+        batch_scroll_tests(root, app, table)
+        section("Batch Replace: no hidden errors")
+        check("no Tk callback raised during the Batch Replace checks",
+              app.problem_dialog is None and not os.path.exists(
+                  os.path.join(converter.crash_dir(), converter.ERROR_LOG_NAME)))
+    finally:
+        table._popup = real_popup
+        app.case_var.set(False)
+        app.word_var.set(False)
+        app.comments_var.set(False)
+        table._load([])
+        app.toggle_batch(False)
+        app.toggle_find(True)
+        app.find_var.set("")
+        root.clipboard_clear()
+        if saved is not None:
+            root.clipboard_append(saved)
+        root.update()
+
+
+def batch_input(root, app, text):
+    app.set_input_text(text)
+    app.do_convert(reformat=True)
+    root.update()
+
+
+def batch_grid(root, app, grid):
+    app.batch_table._load(grid)
+    root.update()
+
+
+def clip(root):
+    try:
+        return root.clipboard_get()
+    except tk.TclError:
+        return ""
+
+
+def seed_clip(root, text="untouched"):
+    root.clipboard_clear()
+    root.clipboard_append(text)
+
+
+def disabled(widget):
+    return widget.instate(["disabled"])
+
+
+def status_of(app):
+    return str(app.status.cget("text"))
+
+
+def shade(root, entry):
+    """'white', 'green' or 'yellow': what a Rep cell's background looks like."""
+    r, g, b = (v // 257 for v in root.winfo_rgb(entry.cget("bg")))
+    if (r, g, b) == (255, 255, 255):
+        return "white"
+    if g > r and g > b and g > 200:
+        return "green"
+    if r > 200 and g > 200 and b < g - 20:
+        return "yellow"
+    return (r, g, b)
+
+
+def shades(root, table, r):
+    return [shade(root, table.cell(r, k)) for k in range(table.n_cols)]
+
+
+def size(table):
+    return table.n_rows, table.n_cols
+
+
+def batch_layout_tests(root, app, table):
+    section("Batch Replace: the checkbox and the layout")
+    batch_input(root, app, NEUTRAL_2)
+    boxes = app.optionsbar.pack_slaves()
+    box = boxes[0]
+    check("first widget of the options row is 'Batch Replace'",
+          box.cget("text") == "Batch Replace", box.cget("text"))
+    check("it sits left of Word wrap",
+          boxes[1].cget("text") == "Word wrap" and box.winfo_rootx() < boxes[1].winfo_rootx())
+    check("off by default, with no table",
+          app.batch_var.get() is False and not table.winfo_ismapped())
+    full = app.panes.winfo_height()
+    check("the panes have the whole height while it is off",
+          abs(full - app.vpanes.winfo_height()) <= 2, (full, app.vpanes.winfo_height()))
+
+    app.toggle_find(False)
+    root.update()
+    check("find options hidden with the find bar and the table closed",
+          not app.find_options.winfo_ismapped())
+    box.invoke()
+    settle(root, 0.3)
+    check("ticking the box shows the table",
+          app.batch_var.get() is True and table.winfo_ismapped() == 1)
+    check("find options show while the table is open", app.find_options.winfo_ismapped() == 1)
+    app.toggle_find(True)
+    app.toggle_find(False)
+    root.update()
+    check("closing the find bar leaves the options while the table is open",
+          app.find_options.winfo_ismapped() == 1)
+    app.toggle_find(True)
+    root.update()
+
+    total = app.vpanes.winfo_height()
+    check("the table is below the panes",
+          table.winfo_rooty() >= app.panes.winfo_rooty() + app.panes.winfo_height())
+    check("the table takes half the height", abs(table.winfo_height() - total / 2) <= 12,
+          (table.winfo_height(), total))
+    left, right = app.input_pane.winfo_rootx(), (app.output_pane.winfo_rootx()
+                                                 + app.output_pane.winfo_width())
+    check("the table runs from the left of the input to the right of the output",
+          abs(table.winfo_rootx() - left) <= 3
+          and abs(table.winfo_rootx() + table.winfo_width() - right) <= 3,
+          (table.winfo_rootx(), left, table.winfo_width(), right - left))
+
+    check("Copy Input All and Copy Output All, labelled exactly",
+          table.copy_input_all_button.cget("text") == "Copy Input All"
+          and table.copy_output_all_button.cget("text") == "Copy Output All")
+    check("they are in a bar above the grid",
+          table.copy_input_all_button.winfo_ismapped() == 1
+          and table.copy_input_all_button.winfo_rooty()
+          + table.copy_input_all_button.winfo_height() <= table.corner.winfo_rooty())
+    check("two rows and two Rep columns by default", size(table) == (2, 2), size(table))
+    check("rows are numbered from 0",
+          [w.cget("text") for w in table.row_labels] == ["0", "1"])
+    check("Rep headings", [w.cget("text") for w in table.rep_headings] == ["Rep1", "Rep2"])
+    check("text column headings follow the detected formats",
+          [w.cget("text") for w in table.side_headings] == ["Neutral", "ASCII"])
+    order = [table.row_labels[0], table.side_headings[0], table.side_headings[1],
+             table.rep_headings[0], table.rep_headings[1]]
+    xs = [w.winfo_rootx() for w in order]
+    check("order is number, input, output, Rep1, Rep2", xs == sorted(xs), xs)
+    pair = table.text_cells[0]
+    check("a text cell holds only a 'Copy' button and a drawn icon",
+          all(sorted(w.winfo_class() for w in c.frame.winfo_children()) == ["Canvas", "TButton"]
+              and c.copy_button.cget("text") == "Copy" and c.icon.find_all()
+              and not [i for i in c.icon.find_all() if c.icon.type(i) == "text"]
+              for c in pair))
+    check("Copy is left of the preview icon",
+          all(c.copy_button.winfo_rootx() < c.icon.winfo_rootx() for c in pair))
+
+    batch_input(root, app, ASCII_2)
+    check("headings swap for ASCII input",
+          [w.cget("text") for w in table.side_headings] == ["ASCII", "Neutral"])
+    batch_input(root, app, "")
+    check("headings read Neutral, ASCII when nothing is detected",
+          [w.cget("text") for w in table.side_headings] == ["Neutral", "ASCII"])
+    batch_input(root, app, NEUTRAL_2)
+
+    # The sash, and hiding and showing.
+    batch_grid(root, app, [["VFD_101"], ["VFD_202"]])
+    total = app.vpanes.winfo_height()
+    app.vpanes.sashpos(0, round(total * 0.3))
+    app.vpanes.event_generate("<ButtonRelease-1>", x=5, y=5)
+    root.update()
+    tall = table.winfo_height()
+    check("the sash can be moved", tall > total * 0.6, (tall, total))
+    box.invoke()
+    root.update()
+    check("unticking hides the table", not table.winfo_ismapped())
+    check("and gives the panes the full height back",
+          abs(app.panes.winfo_height() - app.vpanes.winfo_height()) <= 2,
+          (app.panes.winfo_height(), app.vpanes.winfo_height()))
+    box.invoke()
+    settle(root, 0.3)
+    check("showing again restores the dragged height", abs(table.winfo_height() - tall) <= 4,
+          (table.winfo_height(), tall))
+    check("and keeps the contents",
+          table.value(0, 0) == "VFD_101" and table.value(1, 0) == "VFD_202",
+          table.grid_values())
+    box.invoke()
+    batch_input(root, app, "XIC Horn_9 OTE Lamp_1 EOR")
+    box.invoke()
+    settle(root, 0.3)
+    check("showing the table catches up with input changed while it was hidden",
+          shade(root, table.cell(0, 0)) == "yellow"
+          and [w.cget("text") for w in table.side_headings] == ["ASCII", "Neutral"],
+          (shade(root, table.cell(0, 0)), [w.cget("text") for w in table.side_headings]))
+    batch_input(root, app, NEUTRAL_2)
+    box.invoke()
+    app.toggle_find(False)
+    root.update()
+    check("options hide again once both are closed", not app.find_options.winfo_ismapped())
+    app.toggle_find(True)
+    box.invoke()
+    app.vpanes.sashpos(0, round(app.vpanes.winfo_height() * 0.5))
+    app.vpanes.event_generate("<ButtonRelease-1>", x=5, y=5)
+    settle(root, 0.3)
+
+
+def batch_colour_tests(root, app, table):
+    section("Batch Replace: cell colours")
+    batch_input(root, app, NEUTRAL_2)
+    batch_grid(root, app, [])
+    check("an empty table is all white",
+          shades(root, table, 0) == ["white"] * 2 and shades(root, table, 1) == ["white"] * 2)
+    table.set_value(0, 0, "VFD_101")
+    check("colouring is debounced, not done on each keystroke",
+          shade(root, table.cell(0, 0)) == "white")
+    settle(root)
+    check("a row 0 string that is found is light green",
+          shade(root, table.cell(0, 0)) == "green", shade(root, table.cell(0, 0)))
+    check("an unused row under it stays white", shade(root, table.cell(1, 0)) == "white")
+    table.set_value(0, 1, "Horn_9")
+    settle(root)
+    check("a string that is not found is yellow", shade(root, table.cell(0, 1)) == "yellow")
+    hint = table.cell(0, 1).hint
+    check("with a hint that says so", "not found" in hint.text.lower(), hint.text)
+    table.cell(0, 1).event_generate("<Enter>")
+    settle(root, 0.8)
+    check("the hint pops up on hover", hint.window is not None)
+    table.cell(0, 1).event_generate("<Leave>")
+    root.update()
+    check("and goes on leaving", hint.window is None)
+    check("a found cell has no hint", table.cell(0, 0).hint.text == "")
+
+    batch_grid(root, app, [["VFD_101", "Motor_1"], ["VFD_202", ""], ["", ""], ["", "Motor_3"]])
+    settle(root)
+    check("a blank cell in a used row is yellow",
+          shades(root, table, 1)[:2] == ["white", "yellow"]
+          and shades(root, table, 3)[:2] == ["yellow", "white"],
+          (shades(root, table, 1), shades(root, table, 3)))
+    check("an entirely blank row is never yellow",
+          shades(root, table, 2) == ["white"] * table.n_cols
+          and shades(root, table, table.n_rows - 1) == ["white"] * table.n_cols)
+    check("a column with no row 0 string and nothing below is white",
+          shade(root, table.cell(0, table.n_cols - 1)) == "white"
+          and shade(root, table.cell(1, table.n_cols - 1)) == "white")
+
+    check("a blank cell's yellow has a hint too",
+          table.cell(1, 1).hint.text != "" and table.cell(3, 0).hint.text != "",
+          (table.cell(1, 1).hint.text, table.cell(3, 0).hint.text))
+
+    batch_grid(root, app, [["VFD_101", ""], ["VFD_202", "Motor_2"]])
+    settle(root)
+    check("row 0 blank above a filled cell is yellow, with a hint",
+          shade(root, table.cell(0, 1)) == "yellow" and table.cell(0, 1).hint.text != "")
+    check("and the cell below it is white", shade(root, table.cell(1, 1)) == "white")
+
+    batch_grid(root, app, [["VFD_101", "vfd_101", "VFD_10"]])
+    settle(root)
+    check("a repeat of an earlier column and a string covered by one are yellow",
+          shades(root, table, 0)[:3] == ["green", "yellow", "yellow"], shades(root, table, 0))
+    reasons = [table.cell(0, k).hint.text for k in (1, 2)]
+    check("each with its own reason", all(reasons) and reasons[0] != reasons[1], reasons)
+
+    batch_grid(root, app, [["VFD_101", "Horn_9", "VFD_10"]])
+    settle(root)
+    missing, covered = (table.cell(0, k).hint.text for k in (1, 2))
+    check("a covered string is not reported as simply not found",
+          missing != covered and "so this column replaces nothing" in covered, covered)
+
+    # Match options and the input text recolour.
+    app.case_var.set(True)
+    batch_grid(root, app, [["VFD_101", "vfd_101"]])
+    settle(root)
+    check("with Case sensitive, different case is not a repeat",
+          "earlier" not in table.cell(0, 1).hint.text
+          and "not found" in table.cell(0, 1).hint.text.lower(), table.cell(0, 1).hint.text)
+    app.case_var.set(False)
+
+    batch_grid(root, app, [["vfd_101", "Motor"]])
+    settle(root)
+    check("matching ignores case and finds inside names by default",
+          shades(root, table, 0)[:2] == ["green", "green"], shades(root, table, 0))
+    app.case_var.set(True)
+    settle(root)
+    check("ticking Case sensitive recolours", shades(root, table, 0)[:2] == ["yellow", "green"],
+          shades(root, table, 0))
+    app.case_var.set(False)
+    app.word_var.set(True)
+    settle(root)
+    check("ticking Whole word recolours", shades(root, table, 0)[:2] == ["green", "yellow"],
+          shades(root, table, 0))
+    app.word_var.set(False)
+    batch_input(root, app, "// Horn_9 note\nXIC(Tag_A);")
+    batch_grid(root, app, [["Horn_9", "Tag_A"]])
+    settle(root)
+    check("a string only in a comment is not found",
+          shades(root, table, 0)[:2] == ["yellow", "green"], shades(root, table, 0))
+    app.comments_var.set(True)
+    settle(root)
+    check("ticking Include comments recolours", shade(root, table.cell(0, 0)) == "green")
+    app.comments_var.set(False)
+    settle(root)
+    app.input_pane.text.delete("1.0", "end")
+    app.input_pane.text.insert("1.0", "XIC(Horn_9);")
+    app.input_pane.text.focus_force()
+    root.update()
+    app.input_pane.text.event_generate("<KeyRelease>")
+    settle(root, 0.9)
+    check("typing in the input recolours",
+          shades(root, table, 0)[:2] == ["green", "yellow"], shades(root, table, 0))
+
+
+def press(root, widget, sequence):
+    """A key in a widget that has the focus; returns the widget focused after."""
+    widget.focus_force()
+    root.update()
+    widget.event_generate(sequence)
+    root.update()
+    return root.focus_get()
+
+
+def batch_grid_tests(root, app, table):
+    section("Batch Replace: adding the trailing row and column")
+    batch_input(root, app, NEUTRAL_2)
+    batch_grid(root, app, [])
+    last = table.cell(1, 1)
+    last.focus_force()
+    root.update()
+    last.insert("end", "Tag_A")
+    settle(root)
+    check("nothing is added while still typing", size(table) == (2, 2), size(table))
+    last.event_generate("<Button-1>", x=3, y=3)
+    root.update()
+    check("clicking in the cell being typed in adds nothing", size(table) == (2, 2))
+    app.input_pane.text.focus_set()
+    root.update()
+    check("leaving a filled last cell adds a row and a column", size(table) == (3, 3),
+          size(table))
+    check("the new ones are blank and numbered on",
+          table.value(2, 2) == "" and table.row_labels[2].cget("text") == "2"
+          and table.rep_headings[2].cget("text") == "Rep3")
+    for r, k in ((0, 0), (2, 2), (1, 1), (0, 0)):
+        table.cell(r, k).focus_force()
+        root.update()
+    table.corner.event_generate("<Button-1>", x=3, y=3)
+    app.input_pane.text.focus_set()
+    root.update()
+    check("clicking around never adds more", size(table) == (3, 3), size(table))
+
+    for label, target in (("a row number", lambda: table.row_labels[0]),
+                          ("a column heading", lambda: table.rep_headings[0]),
+                          ("the status line", lambda: app.status),
+                          ("a Copy button", lambda: table.text_cells[0][0].copy_button),
+                          ("the grid's background", lambda: table.body)):
+        batch_grid(root, app, [])
+        cell = table.cell(1, 0)
+        cell.focus_force()
+        root.update()
+        cell.insert("end", "Tag_A")
+        root.update()
+        target().event_generate("<Button-1>", x=2, y=2)
+        root.update()
+        check(f"a click on {label} leaves the cell", size(table) == (3, 2), size(table))
+
+    section("Batch Replace: keyboard")
+    batch_grid(root, app, [["a", ""], ["b", ""], ["c", ""]])
+    rows = table.n_rows
+    check("Tab moves right", press(root, table.cell(0, 0), "<Tab>") is table.cell(0, 1))
+    check("Tab wraps to the next row",
+          press(root, table.cell(0, table.n_cols - 1), "<Tab>") is table.cell(1, 0))
+    check("Shift+Tab moves left",
+          press(root, table.cell(1, 1), "<Shift-Tab>") is table.cell(1, 0))
+    check("Shift+Tab wraps to the row above",
+          press(root, table.cell(1, 0), "<Shift-Tab>") is table.cell(0, table.n_cols - 1))
+    check("Enter goes down", press(root, table.cell(0, 1), "<Return>") is table.cell(1, 1))
+    check("Down goes down", press(root, table.cell(1, 1), "<Down>") is table.cell(2, 1))
+    check("Up goes up", press(root, table.cell(2, 1), "<Up>") is table.cell(1, 1))
+    check("moving about adds nothing", table.n_rows == rows)
+
+    batch_grid(root, app, [])
+    cell = table.cell(0, 1)
+    cell.insert("end", "x")
+    after = press(root, cell, "<Tab>")
+    check("Tab out of a filled last column lands in the new one",
+          table.n_cols == 3 and after is table.cell(0, 2), (size(table), str(after)))
+    batch_grid(root, app, [])
+    cell = table.cell(1, 0)
+    cell.insert("end", "x")
+    after = press(root, cell, "<Return>")
+    check("Enter out of a filled last row lands in the new one",
+          table.n_rows == 3 and after is table.cell(2, 0), (size(table), str(after)))
+    batch_grid(root, app, [])
+    table.cell(1, 1).insert("end", "x")
+    after = press(root, table.cell(1, 1), "<Tab>")
+    check("Tab out of a filled last cell lands in the new row",
+          size(table) == (3, 3) and after is table.cell(1, 2), (size(table), str(after)))
+
+    section("Batch Replace: paste")
+
+    def paste(r, k, text, select=False):
+        seed_clip(root, text)
+        cell = table.cell(r, k)
+        cell.focus_force()
+        root.update()
+        if select:
+            cell.selection_range(0, "end")
+        cell.event_generate("<<Paste>>")
+        root.update()
+
+    batch_grid(root, app, [])
+    paste(0, 0, "  VFD_101 \r\n")
+    check("an Excel cell's trailing newline and spaces are stripped",
+          table.value(0, 0) == "VFD_101" and table.value(1, 0) == "", repr(table.value(0, 0)))
+    paste(0, 0, "VFD_102\n", select=True)
+    check("pasting over a selection replaces it", table.value(0, 0) == "VFD_102",
+          table.value(0, 0))
+    batch_grid(root, app, [])
+    paste(1, 1, "a\tb\t c \r\nd\te\tf\r\n")
+    grid = table.grid_values()
+    check("a multi-cell paste fills right and down from the cell",
+          [row[1:4] for row in grid[1:3]] == [["a", "b", "c"], ["d", "e", "f"]]
+          and grid[0] == [""] * table.n_cols and [row[0] for row in grid] == [""] * table.n_rows,
+          grid)
+    app.input_pane.text.focus_set()
+    root.update()
+    check("adding the rows and columns it needs, plus the blank ones",
+          size(table) == (4, 5), size(table))
+    batch_grid(root, app, [])
+    paste(0, 0, "a\nb\nc")
+    check("a one-column paste goes down", [row[0] for row in table.grid_values()][:3]
+          == ["a", "b", "c"], table.grid_values())
+
+    batch_grid(root, app, [])
+    paste(0, 0, "\tVFD_101\r\n")
+    check("two cells with the first empty still fill two cells",
+          table.grid_values()[0][:2] == ["", "VFD_101"], table.grid_values()[0])
+    batch_grid(root, app, [])
+    paste(0, 0, "\r\nVFD_101\r\n")
+    check("and a column with the first cell empty fills downwards",
+          [row[0] for row in table.grid_values()][:2] == ["", "VFD_101"],
+          [row[0] for row in table.grid_values()])
+    batch_grid(root, app, [["keep_1", "keep_2"]])
+    paste(0, 0, "VFD_101\t\r\n", select=True)
+    check("two cells with the second empty blank the cell to the right",
+          table.grid_values()[0][:2] == ["VFD_101", ""], table.grid_values()[0])
+
+
+def menu_items(menu):
+    return [(menu.entrycget(i, "label"), str(menu.entrycget(i, "state")))
+            for i in range(menu.index("end") + 1)]
+
+
+def batch_menu_tests(root, app, table):
+    section("Batch Replace: right-click menus")
+    batch_input(root, app, NEUTRAL_2)
+    start = [["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"], ["j", "k", "l"]]
+    batch_grid(root, app, start)
+    posted = []
+    table._popup = lambda menu, event: (posted.append(
+        None if menu is None else menu_items(menu)), "break")[1]
+
+    def right_click(widget):
+        del posted[:]
+        widget.event_generate("<Button-3>", x=2, y=2)
+        root.update()
+        return posted[0] if posted else None
+
+    got = right_click(table.cell(2, 1))
+    check("a Rep cell offers to delete its row and its column",
+          got == [("Delete row 2", "normal"), ("Delete column Rep2", "normal")], got)
+    got = right_click(table.cell(0, 0))
+    check("row 0 cannot be deleted from a Rep cell",
+          got == [("Delete row 0", "disabled"), ("Delete column Rep1", "normal")], got)
+    for i, side in enumerate(("input", "output")):
+        parts = table.text_cells[2][i]
+        for name, widget in (("cell", parts.frame), ("Copy button", parts.copy_button),
+                             ("icon", parts.icon)):
+            got = right_click(widget)
+            check(f"right-click on the {side} {name} offers Delete row 2",
+                  got == [("Delete row 2", "normal")], got)
+        got = right_click(table.text_cells[0][i].frame)
+        check(f"nothing for row 0's {side} cell", got is None, got)
+    table._popup = type(table)._popup.__get__(table)
+
+    table.cell_menu(1, 0).invoke(0)
+    root.update()
+    grid = table.grid_values()
+    check("Delete row removes that row and the later ones move up",
+          [row[0] for row in grid] == ["a", "g", "j", ""], grid)
+    check("rows are renumbered",
+          [w.cget("text") for w in table.row_labels] == ["0", "1", "2", "3"])
+    check("the status line says which row", "row 1" in status_of(app).lower(), status_of(app))
+    table.cell_menu(0, 1).invoke(1)
+    root.update()
+    grid = table.grid_values()
+    check("Delete column removes that column and the later ones move left",
+          grid[0] == ["a", "c", ""] and grid[1] == ["g", "i", ""], grid)
+    check("columns are renumbered",
+          [w.cget("text") for w in table.rep_headings] == ["Rep1", "Rep2", "Rep3"])
+    check("the status line says which column", "Rep2" in status_of(app), status_of(app))
+    table.row_menu(2).invoke(0)
+    root.update()
+    check("the text cell's menu deletes its row",
+          [row[0] for row in table.grid_values()] == ["a", "g", ""], table.grid_values())
+
+    batch_grid(root, app, [["a"], ["b"]])
+    table.cell_menu(1, 0).invoke(0)
+    root.update()
+    check("deleting down to the minimum keeps two rows",
+          size(table) == (2, 2) and table.value(1, 0) == "", table.grid_values())
+    table.cell_menu(1, 0).invoke(1)
+    table.cell_menu(1, 0).invoke(1)
+    root.update()
+    check("deleting columns keeps two Rep columns",
+          size(table) == (2, 2) and table.grid_values() == [["", ""], ["", ""]],
+          table.grid_values())
+    batch_grid(root, app, [["a"], ["b", "c"]])
+    table.cell_menu(2, 0).invoke(0)          # the blank row itself
+    root.update()
+    check("the trailing blank row and column come back after a delete",
+          not table.row_in_use(table.n_rows - 1)
+          and all(row[-1] == "" for row in table.grid_values())
+          and size(table) == (3, 3), table.grid_values())
+
+
+def batch_copy_tests(root, app, table):
+    section("Batch Replace: copying one routine")
+    source = "// VFD_101 drive\n" + NEUTRAL_2.replace(";XIC", ";\nXIC")
+    app.set_input_text(source)
+    app.do_convert(reformat=True)
+    root.update()
+    batch_grid(root, app, [["VFD_101", "Motor_1"], ["VFD_202", "Motor_2"]])
+    settle(root)
+    row1_n = "XIC(VFD_202.Run)OTE(Motor_2);XIC(Motor_2)OTE(Lamp_1);"
+    row1_a = "XIC VFD_202.Run OTE Motor_2 EOR SOR XIC Motor_2 OTE Lamp_1 EOR"
+
+    def copy(r, i):
+        seed_clip(root)
+        table.text_cells[r][i].copy_button.invoke()
+        root.update()
+        return clip(root)
+
+    for r, i, want in ((0, 0, NEUTRAL_2), (0, 1, ASCII_2), (1, 0, row1_n), (1, 1, row1_a)):
+        got = copy(r, i)
+        check(f"row {r} {'input' if i == 0 else 'output'} copies one line", got == want, got)
+    check("the status names the row and format",
+          "row 1" in status_of(app).lower() and "ASCII" in status_of(app), status_of(app))
+    check("nothing to warn about, nothing added",
+          "blank" not in status_of(app) and "not found" not in status_of(app), status_of(app))
+
+    # Live cells and input, with no wait for any debounce.
+    table.set_value(1, 0, "VFD_303")
+    check("Copy reads the live cell", copy(1, 0) == row1_n.replace("VFD_202", "VFD_303"),
+          clip(root))
+    app.input_pane.text.insert("end", "\nXIC(VFD_101);")
+    got = copy(1, 0)
+    check("and the live input", got.endswith("XIC(VFD_303);"), got)
+
+    batch_input(root, app, NEUTRAL_2)
+    batch_grid(root, app, [["Motor_1", "Lamp_1"], ["Lamp_1", "Motor_1"]])
+    got = copy(1, 0)
+    check("two names swap, in one pass",
+          got == "XIC(VFD_101.Run)OTE(Lamp_1);XIC(Lamp_1)OTE(Motor_1);", got)
+    batch_grid(root, app, [["Motor", "Motor_1"], ["Pump", "Fan_2"]])
+    got = copy(1, 0)
+    check("the longest find wins", got == "XIC(VFD_101.Run)OTE(Fan_2);XIC(Fan_2)OTE(Lamp_1);", got)
+    batch_grid(root, app, [["  Lamp_1 ", "", "VFD_101"], [" Horn_1 ", "Zed", "  "]])
+    got = copy(1, 0)
+    check("edges are stripped, a blank find is ignored, a blank value keeps the original",
+          got == NEUTRAL_2.replace("Lamp_1", "Horn_1"), got)
+    status = status_of(app)
+    check("the status says which Rep was left at the original",
+          "Rep3 blank" in status, status)
+    batch_grid(root, app, [["VFD_101", "Horn_9"], ["VFD_202", "x"]])
+    got = copy(1, 0)
+    check("a string that is not found still copies, and the status says so",
+          got == NEUTRAL_2.replace("VFD_101", "VFD_202")
+          and "Rep2" in status_of(app) and "not found" in status_of(app), status_of(app))
+    batch_grid(root, app, [["VFD_101"], [r"A\1B"]])
+    got = copy(1, 0)
+    check("a replacement is taken literally", got == NEUTRAL_2.replace("VFD_101", r"A\1B"), got)
+    batch_grid(root, app, [["motor_1"], ["Pump_1"]])
+    app.case_var.set(True)
+    check("Case sensitive governs the copy", copy(1, 0) == NEUTRAL_2, clip(root))
+    app.case_var.set(False)
+    batch_grid(root, app, [["Motor"], ["Pump"]])
+    app.word_var.set(True)
+    check("Whole word governs the copy", copy(1, 0) == NEUTRAL_2, clip(root))
+    app.word_var.set(False)
+
+    batch_input(root, app, "// Tag_A\nXIC(Tag_A)OTE(Tag_B);")
+    batch_grid(root, app, [["Tag_A"], ["Tag_C"]])
+    table.show_preview(1, "input")
+    root.update()
+    check("comments are left alone by default",
+          table.preview_pane.get() == "// Tag_A\nXIC(Tag_C)OTE(Tag_B);",
+          repr(table.preview_pane.get()))
+    app.comments_var.set(True)
+    table.close_preview()
+    table.show_preview(1, "input")
+    root.update()
+    check("Include comments replaces in them too",
+          table.preview_pane.get() == "// Tag_C\nXIC(Tag_C)OTE(Tag_B);",
+          repr(table.preview_pane.get()))
+    check("a copy never carries the comments", copy(1, 0) == "XIC(Tag_C)OTE(Tag_B);", clip(root))
+    app.comments_var.set(False)
+    table.close_preview()
+
+    section("Batch Replace: refusals")
+    one = "XIC(Tag_A)OTE(Tag_B);"
+    batch_input(root, app, one)
+    deep = "Tag_B)" + "[" * (converter.MAX_BRANCH_DEPTH + 5)
+    for label, find, value, word in (
+            ("a different rung count", "Tag_B", "Tag_B);XIC(Tag_C", "rung"),
+            ("a different format", one, "XIC Tag_A OTE Tag_B EOR", "ASCII"),
+            ("a conversion failure", "Tag_B);", deep + ");", "convert")):
+        batch_grid(root, app, [[find], [value]])
+        settle(root)
+        for i in range(2):
+            got = copy(1, i)
+            check(f"{label}: {'input' if i == 0 else 'output'} Copy copies nothing",
+                  got == "untouched", got[:60])
+        check(f"{label}: the status says why",
+              "row 1" in status_of(app).lower() and word in status_of(app), status_of(app)[:120])
+        table.show_preview(1, "output")
+        root.update()
+        check(f"{label}: the preview says why instead of showing rungs",
+              table.preview.winfo_ismapped() == 1
+              and table.preview_message.winfo_ismapped() == 1
+              and not table.preview_pane.winfo_ismapped()
+              and word in table.preview_message.cget("text"),
+              table.preview_message.cget("text")[:120])
+        table.close_preview()
+    batch_grid(root, app, [["Tag_B"], ["Tag_D"]])
+    table.show_preview(1, "output")
+    root.update()
+    check("after a refusal the preview shows rungs again",
+          table.preview_pane.winfo_ismapped() == 1
+          and not table.preview_message.winfo_ismapped())
+    table.close_preview()
+
+    batch_input(root, app, "XIC Tag_A OTE Tag_B EOR")
+    batch_grid(root, app, [["Tag_B"], ["Tag_B Tag_C"]])
+    warnings = converter.convert("XIC Tag_A OTE Tag_B Tag_C EOR").warnings
+    copy(1, 0)
+    check("a warning the original didn't have is in the status",
+          warnings and warnings[0] in status_of(app), status_of(app))
+    batch_input(root, app, "XIC Tag_A OTE Tag_B Tag_X EOR")
+    batch_grid(root, app, [["Tag_A"], ["Tag_D"]])
+    copy(1, 0)
+    check("a warning the original already had is not repeated",
+          app.current_warnings and app.current_warnings[0] not in status_of(app),
+          status_of(app))
+
+    section("Batch Replace: when Copy is disabled")
+
+    def states():
+        return [[(disabled(c.copy_button), c.enabled) for c in row] for row in table.text_cells]
+
+    off, on = (True, False), (False, True)
+    batch_input(root, app, one)
+    batch_grid(root, app, [["Tag_A"], ["Tag_C"], [], ["Tag_D"]])
+    settle(root)
+    check("enabled for row 0 and used rows, disabled for blank rows",
+          states() == [[on] * 2, [on] * 2, [off] * 2, [on] * 2, [off] * 2], states())
+    check("the Copy All buttons are enabled",
+          not disabled(table.copy_input_all_button)
+          and not disabled(table.copy_output_all_button))
+    table.set_value(2, 1, "x")
+    settle(root)
+    check("a row enables once it has text anywhere", states()[2] == [on] * 2)
+    table.set_value(2, 1, "   ")
+    settle(root)
+    check("spaces alone leave a row unused", states()[2] == [off] * 2)
+    batch_input(root, app, "")
+    settle(root)
+    check("with no valid conversion every Copy is disabled",
+          all(s == off for row in states() for s in row), states())
+    check("and both Copy All buttons",
+          disabled(table.copy_input_all_button) and disabled(table.copy_output_all_button))
+    icon = table.text_cells[0][0].icon
+    icon.event_generate("<Enter>")
+    settle(root)
+    check("and no preview opens",
+          table.preview is None or not table.preview.winfo_ismapped())
+    icon.event_generate("<Leave>")
+    seed_clip(root)
+    table.copy_row(1, "input")
+    table.copy_all("input")
+    check("nothing reaches the clipboard", clip(root) == "untouched", clip(root))
+
+
+def batch_copy_all_tests(root, app, table):
+    section("Batch Replace: Copy Input All and Copy Output All")
+    grid = [["VFD_101", "Motor_1"], ["VFD_202", "Motor_2"], [], ["VFD_303", "Motor_3"]]
+    want_n = "".join(NEUTRAL_2.replace("VFD_101", v).replace("Motor_1", m)
+                     for v, m in (("VFD_101", "Motor_1"), ("VFD_202", "Motor_2"),
+                                  ("VFD_303", "Motor_3")))
+    want_a = converter.convert(want_n).output          # as convert() joins ASCII rungs
+
+    def copy_all(button):
+        seed_clip(root)
+        button.invoke()
+        root.update()
+        return clip(root)
+
+    for fmt, source, in_want, out_want, out_kind in (
+            ("Neutral", NEUTRAL_2, want_n, want_a, "ASCII"),
+            ("ASCII", ASCII_2, want_a, want_n, "Neutral")):
+        batch_input(root, app, source)
+        batch_grid(root, app, grid)
+        settle(root)
+        for side, button, want, kind in (
+                ("Input", table.copy_input_all_button, in_want, fmt),
+                ("Output", table.copy_output_all_button, out_want, out_kind)):
+            got = copy_all(button)
+            check(f"{fmt} input: Copy {side} All joins every used row, row 0 first",
+                  got == want, got)
+            check(f"{fmt} input: Copy {side} All is one clean line",
+                  "\n" not in got and got == got.strip()
+                  and converter.convert(got).kind == kind
+                  and converter.convert(got).rung_count == 6, got)
+            status = status_of(app)
+            check(f"{fmt} input: Copy {side} All status gives routines, rungs and format",
+                  "3 routine" in status and "6 rung" in status and kind in status, status)
+
+    batch_input(root, app, NEUTRAL_2)
+    batch_grid(root, app, [["VFD_101", "Motor_1", "Horn_9"], ["VFD_2", "Motor_2", "x"],
+                           ["VFD_3", "", "x"], [], ["VFD_5", "", "x"]])
+    copy_all(table.copy_input_all_button)
+    status = status_of(app)
+    check("cautions are summarised by row", "Rep2 blank in rows 2, 4" in status, status)
+    check("and a row 0 string that was not found is named",
+          "Rep3" in status and "not found" in status, status)
+
+    batch_grid(root, app, [["Motor_1"], ["Motor_2"], ["M);XIC(N"], ["Motor_4"], ["P);XIC(Q"]])
+    for side, button in (("Input", table.copy_input_all_button),
+                         ("Output", table.copy_output_all_button)):
+        got = copy_all(button)
+        status = status_of(app)
+        check(f"one bad row: Copy {side} All copies nothing", got == "untouched", got[:60])
+        check(f"Copy {side} All names each bad row and the reason",
+              "rows 2, 4: " in status and "rung" in status, status)
+
+    batch_grid(root, app, [["Motor_1"]] + [["M);XIC(N"]] * 30)
+    copy_all(table.copy_input_all_button)
+    status = status_of(app)
+    check("many rows failing alike give the reason once, with every row",
+          status.count("rung(s)") == 1 and "rows 1, 2, 3, " in status
+          and ", 30: " in status, status)
+
+
+    batch_grid(root, app, [["Motor_1"], ["Motor_2"]])
+    cell = table.cell(2, 0)
+    cell.focus_force()
+    root.update()
+    cell.insert("end", "Motor_3")
+    seed_clip(root)
+    table.copy_input_all_button.invoke()
+    root.update()
+    check("Copy All includes text still being typed, and commits it",
+          "Motor_3" in clip(root) and table.n_rows == 4, (table.n_rows, clip(root)))
+    batch_grid(root, app, [["Motor_1"], ["Motor_2"]])
+    table.cell(2, 0).focus_force()
+    table.cell(2, 0).insert("end", "Motor_3")
+    root.update()
+    table.text_cells[0][0].copy_button.invoke()
+    root.update()
+    check("a single Copy commits the cell being typed in too", table.n_rows == 4, table.n_rows)
+
+    batch_grid(root, app, [])
+    got = copy_all(table.copy_output_all_button)
+    check("with only the original, Copy All gives just that", got == ASCII_2, got)
+
+    # A routine that still ends in an empty rung once the END rung is dropped.
+    for fmt, source, row0, row1 in (
+            ("Neutral", "XIC(a)OTE(b);;;", "XIC(a)OTE(b);;", "XIC(c)OTE(b);;"),
+            ("ASCII", "XIC a OTE b EOR SOR EOR SOR EOR",
+             "XIC a OTE b EOR SOR EOR", "XIC c OTE b EOR SOR EOR")):
+        app.set_input_text(source)
+        app.do_convert(reformat=False)          # as typed; a reformat drops one more
+        root.update()
+        batch_grid(root, app, [["a"], ["c"]])
+        got = copy_all(table.copy_input_all_button)
+        want = row0 + row1 if fmt == "Neutral" else f"{row0} SOR {row1}"
+        check(f"{fmt}: Copy All keeps routines that end in an empty rung",
+              got == want, (got, status_of(app)))
+        got = copy_all(table.copy_output_all_button)
+        check(f"{fmt}: and so does the other column",
+              got != "untouched" and "4 rung" in status_of(app), (got, status_of(app)))
+
+
+def toplevels(widget):
+    out = []
+    for child in widget.winfo_children():
+        if child.winfo_class() == "Toplevel":
+            out.append(child)
+        out += toplevels(child)
+    return out
+
+
+def batch_preview_tests(root, app, table):
+    section("Batch Replace: the preview popup")
+    source = "// START DRIVE\n" + NEUTRAL_2.replace(";XIC", ";\nXIC")
+    batch_input(root, app, source)
+    batch_grid(root, app, [["VFD_101"], ["VFD_202"]])
+    settle(root)
+    icon_in, icon_out = table.text_cells[1][0].icon, table.text_cells[1][1].icon
+
+    def is_open():
+        return table.preview is not None and table.preview.winfo_ismapped() == 1
+
+    app.input_pane.text.focus_force()
+    root.update()
+    focused = root.focus_get()
+    icon_in.event_generate("<Enter>")
+    settle(root)
+    check("hovering the icon opens the popup", is_open())
+    pane = table.preview_pane
+    check("one rung per line, with comments",
+          pane.get() == "// START DRIVE\nXIC(VFD_202.Run)OTE(Motor_1);\nXIC(Motor_1)OTE(Lamp_1);",
+          repr(pane.get()))
+    settle(root, 0.2)
+    nums = [pane.gutter.itemcget(i, "text") for i in pane.gutter.find_all()]
+    check("with a rung-number gutter", nums == ["0", "1"], nums)
+    check("and syntax colours",
+          tags_at(pane, "XIC") == [converter.TAG_INSTRUCTION]
+          and tags_at(pane, "START") == [converter.TAG_COMMENT],
+          (tags_at(pane, "XIC"), tags_at(pane, "START")))
+    check("it never takes focus", root.focus_get() is focused, str(root.focus_get()))
+    pane.text.event_generate("<Button-1>", x=20, y=20)
+    root.update()
+    check("even when clicked", root.focus_get() is focused, str(root.focus_get()))
+    check("it has no window frame", bool(table.preview.wm_overrideredirect()))
+    short = (table.preview.winfo_width(), table.preview.winfo_height())
+    screen = (root.winfo_screenwidth(), root.winfo_screenheight())
+    check("sized to a short routine", short[1] < screen[1] * 0.3 and short[0] < screen[0] * 0.5,
+          short)
+
+    icon_in.event_generate("<Leave>")
+    table.preview.event_generate("<Enter>")
+    settle(root, 0.8)
+    check("it stays while the pointer is on the popup", is_open())
+    table.preview.event_generate("<Leave>")
+    icon_in.event_generate("<Enter>")
+    settle(root, 0.8)
+    check("and back on the icon", is_open())
+    icon_in.event_generate("<Leave>")
+    root.update()
+    check("it does not vanish the instant the pointer leaves", is_open())
+    settle(root, 0.8)
+    check("it closes shortly after leaving both", not is_open())
+
+    icon_in.event_generate("<Enter>")
+    settle(root)
+    icon_in.event_generate("<Leave>")
+    icon_out.event_generate("<Enter>")
+    settle(root)
+    check("only one popup at a time", len(toplevels(table)) == 1 and is_open(),
+          len(toplevels(table)))
+    check("and it shows the icon hovered",
+          table.preview_pane.get().split("\n")[1] == "XIC VFD_202.Run OTE Motor_1 EOR",
+          repr(table.preview_pane.get()))
+    icon_out.event_generate("<Leave>")
+    settle(root, 0.8)
+
+    table.text_cells[0][0].icon.event_generate("<Enter>")
+    settle(root)
+    check("row 0 previews the original",
+          "VFD_101" in table.preview_pane.get() and "VFD_202" not in table.preview_pane.get())
+    table.close_preview()
+
+    table.set_value(1, 0, "VFD_404")
+    icon_in.event_generate("<Enter>")
+    settle(root, 0.3)
+    check("the preview reads the live cells", "VFD_404" in table.preview_pane.get(),
+          repr(table.preview_pane.get()))
+    app.input_pane.text.insert("end", "\nXIC(VFD_101);")
+    icon_in.event_generate("<Leave>")
+    table.close_preview()
+    table.show_preview(1, "input")
+    root.update()
+    check("and the live input", "XIC(VFD_404);" in table.preview_pane.get(),
+          repr(table.preview_pane.get()))
+
+    check("the popup belongs to the table, so it closes with the window",
+          str(table.preview).startswith(str(table)))
+    check("open before hiding the table", is_open())
+    app.toggle_batch(False)
+    root.update()
+    check("hiding the table closes it", not is_open())
+    app.toggle_batch(True)
+    settle(root, 0.3)
+    batch_grid(root, app, [["VFD_101"], ["VFD_202"], ["VFD_303"]])
+    settle(root)
+    table.show_preview(1, "input")
+    root.update()
+    table.delete_row(1)
+    root.update()
+    check("deleting the row closes it", not is_open())
+
+    # The rows below move up, so an identical one now sits where it was.
+    batch_grid(root, app, [["VFD_101"], ["VFD_202"], ["VFD_202"]])
+    settle(root)
+    table.show_preview(1, "input")
+    root.update()
+    table.delete_row(1)
+    root.update()
+    check("even when the row that moves up reads the same", not is_open())
+
+    long_tag = "Tag_" + "x" * 600
+    batch_input(root, app, "".join(f"XIC(In_{n})OTE({long_tag if n == 3 else 'Out'});"
+                                   for n in range(150)))
+    batch_grid(root, app, [])
+    settle(root)
+    icon = table.text_cells[0][0].icon
+    icon.event_generate("<Enter>")
+    settle(root)
+    win = table.preview
+    x, y, w, h = (win.winfo_rootx(), win.winfo_rooty(), win.winfo_width(), win.winfo_height())
+    check("a big routine's popup is capped to the screen", w < screen[0] and h < screen[1],
+          (w, h, screen))
+    check("and kept on screen", 0 <= x and x + w <= screen[0] and 0 <= y and y + h <= screen[1],
+          (x, y, w, h))
+    check("it is taller for more rungs", h > short[1], (h, short[1]))
+    text = table.preview_pane.text
+    top = text.yview()[0]
+    icon.event_generate("<MouseWheel>", delta=-120)
+    root.update()
+    down = text.yview()[0]
+    check("the wheel over the icon scrolls it", down > top, (top, down))
+    icon.event_generate("<MouseWheel>", delta=120)
+    root.update()
+    check("both ways", text.yview()[0] < down, (down, text.yview()[0]))
+    text.yview_moveto(0)
+    text.event_generate("<MouseWheel>", delta=-120, x=20, y=20)
+    root.update()
+    check("so does the wheel over the popup", text.yview()[0] > 0, text.yview()[0])
+    icon.event_generate("<Leave>")
+    table.close_preview()
+
+    # The window pushed towards the bottom right corner of the screen.
+    geometry = root.geometry()
+    root.geometry(f"+{screen[0] - 260}+{screen[1] - icon.winfo_rooty() + root.winfo_rooty() - 90}")
+    settle(root, 0.3)
+    at = (icon.winfo_rootx(), icon.winfo_rooty())
+    table.show_preview(0, "input")
+    root.update()
+    x, y, w, h = (win.winfo_rootx(), win.winfo_rooty(), win.winfo_width(), win.winfo_height())
+    check("near the screen's corner the popup still opens fully on screen",
+          0 <= x and x + w <= screen[0] and 0 <= y and y + h <= screen[1],
+          (x, y, w, h, "icon", at))
+    check("without covering the icon", x + w <= at[0] or x >= at[0] + icon.winfo_width(),
+          (x, w, at))
+    table.close_preview()
+    root.geometry(geometry)
+    settle(root, 0.3)
+    icon.event_generate("<Leave>")
+    table.close_preview()
+
+    batch_preview_size_tests(root, app, table)
+    batch_preview_drag_tests(root, app, table)
+
+
+def batch_preview_size_tests(root, app, table):
+    """The popup must fit its text the first time it is built, not the second."""
+    linespace = tkfont.Font(font=("Consolas", 10)).metrics("linespace")
+
+    def first_popup(source, label, lines=None):
+        batch_input(root, app, source)
+        batch_grid(root, app, [])
+        settle(root)
+        table.close_preview()
+        if table.preview is not None:
+            table.preview.destroy()             # as at the start of a session
+            table.preview = None
+        table._build_preview()
+        text = table.preview_pane.text
+        real_count, counted = text.count, []
+        text.count = lambda *a: counted.append(a) or real_count(*a)
+        table.show_preview(0, "input")
+        text.count = real_count
+        root.update()
+        check(f"{label}: sized without counting the widget's pixels", not counted, counted)
+        height = table.preview.winfo_height()
+        if lines is not None:
+            check(f"{label}: the first popup is as tall as its {lines} line(s)",
+                  height == lines * linespace + 10, (height, linespace))
+        else:
+            pixels = real_count("1.0", "end", "update", "ypixels")
+            pixels = pixels[0] if isinstance(pixels, tuple) else pixels
+            check(f"{label}: the popup fits its wrapped text",
+                  pixels + 10 <= height <= pixels + 10 + 2 * linespace,
+                  (height, pixels))
+            check(f"{label}: and the text does wrap",
+                  pixels > 2 * linespace, pixels)
+        table.close_preview()
+
+    first_popup("XIC(a)OTE(b);XIC(c)OTE(d);XIC(e)OTE(f);", "short routine", lines=3)
+    first_popup("XIC(%s)OTE(b);" % ("x" * 100), "wider routine", lines=1)
+    rung = "".join(f"XIC(Drive_{n}.Ready)XIO(Motor_{n}.Fault)" for n in range(40))
+    first_popup(rung + "OTE(Lamp_1);", "long Neutral rung")
+    first_popup(converter.convert(rung + "OTE(Lamp_1);").output, "long ASCII rung")
+
+
+def batch_preview_drag_tests(root, app, table):
+    """The button held while the pointer leaves the icon: the release decides."""
+    batch_input(root, app, "XIC(a)OTE(b);")
+    batch_grid(root, app, [])
+    settle(root)
+    icon = table.text_cells[0][0].icon
+
+    def is_open():
+        return table.preview is not None and table.preview.winfo_ismapped() == 1
+
+    def drag_to(widget):
+        table.close_preview()
+        table.show_preview(0, "input")
+        root.update()
+        icon.event_generate("<ButtonPress-1>", x=5, y=5)
+        icon.event_generate("<Leave>", state=0x100)
+        x = widget.winfo_rootx() + 5 if widget is not None else -5000
+        y = widget.winfo_rooty() + 5 if widget is not None else -5000
+        icon.event_generate("<ButtonRelease-1>", rootx=x, rooty=y)
+        settle(root, 0.8)
+        return is_open()
+
+    check("dragging off the icon and releasing closes the popup", not drag_to(None))
+    check("releasing back on the icon keeps it", drag_to(icon))
+    table.show_preview(0, "input")
+    root.update()
+    check("releasing over the popup keeps it", drag_to(table.preview_pane.text))
+    table.close_preview()
+
+
+def batch_scroll_tests(root, app, table):
+    section("Batch Replace: scrolling")
+    batch_input(root, app, NEUTRAL_2)
+    batch_grid(root, app, [[f"t{r}_{k}" for k in range(12)] for r in range(40)])
+    settle(root, 0.3)
+    body = table.body
+
+    def box(w):
+        return w.winfo_rootx(), w.winfo_rooty()
+
+    def aligned():
+        bad = []
+        # Tk only places the widgets that are in view, so only those are compared.
+        for r in range(table.n_rows):
+            parts = [table.row_labels[r], table.cell(r, 0), table.text_cells[r][0].frame,
+                     table.text_cells[r][1].frame]
+            parts = [w for w in parts if w.winfo_ismapped()]
+            if len({(w.winfo_rooty(), w.winfo_height()) for w in parts}) > 1:
+                bad.append((r, [(w.winfo_rooty(), w.winfo_height()) for w in parts]))
+        for k in range(table.n_cols):
+            head, cell = table.rep_headings[k], table.cell(0, k)
+            if (head.winfo_ismapped() and cell.winfo_ismapped()
+                    and head.winfo_rootx() != cell.winfo_rootx()):
+                bad.append(("column", k))
+        return bad
+
+    check("rows and columns line up", not aligned(), aligned())
+    check("all rows are one height",
+          len({table.cell(r, 0).winfo_height() for r in range(table.n_rows)
+               if table.cell(r, 0).winfo_ismapped()}) == 1)
+    heading, side = box(table.rep_headings[0]), box(table.side_headings[0])
+    number, textcell, cell = (box(table.row_labels[0]), box(table.text_cells[0][0].frame),
+                              box(table.cell(0, 0)))
+    body.event_generate("<MouseWheel>", delta=-120)
+    root.update()
+    check("the wheel scrolls the rows down", box(table.cell(0, 0))[1] < cell[1])
+    check("headings stay put",
+          box(table.rep_headings[0]) == heading and box(table.side_headings[0]) == side)
+    check("rows still line up", not aligned(), aligned())
+    table.cell(1, 0).event_generate("<MouseWheel>", delta=120)
+    root.update()
+    check("the wheel over a cell scrolls back", box(table.cell(0, 0))[1] == cell[1],
+          (box(table.cell(0, 0)), cell))
+    table.row_labels[0].event_generate("<MouseWheel>", delta=-120)
+    root.update()
+    check("the wheel over a row number scrolls too", box(table.cell(0, 0))[1] < cell[1])
+    table.row_labels[0].event_generate("<MouseWheel>", delta=120)
+    root.update()
+
+    body.event_generate("<Shift-MouseWheel>", delta=-120)
+    root.update()
+    check("Shift+wheel scrolls sideways", box(table.cell(0, 0))[0] < cell[0])
+    check("row numbers and text columns stay put",
+          box(table.row_labels[0]) == number and box(table.text_cells[0][0].frame) == textcell
+          and box(table.side_headings[0]) == side)
+    check("Rep headings move with their columns", not aligned(), aligned())
+    table.cell(1, 1).event_generate("<Shift-MouseWheel>", delta=120)
+    root.update()
+
+    def visible(w):
+        root.update()
+        return (w.winfo_rootx() >= body.winfo_rootx() - 1
+                and w.winfo_rootx() + w.winfo_width()
+                <= body.winfo_rootx() + body.winfo_width() + 1
+                and w.winfo_rooty() >= body.winfo_rooty() - 1
+                and w.winfo_rooty() + w.winfo_height()
+                <= body.winfo_rooty() + body.winfo_height() + 1)
+
+    far = table.cell(30, 10)
+    check("a far cell starts out of view", not visible(far))
+    here = table.cell(0, 0)
+    for _ in range(30):
+        here = press(root, here, "<Down>")
+    check("moving down past the bottom scrolls the cell into view",
+          here is table.cell(30, 0) and visible(here), str(here))
+    for _ in range(10):
+        here = press(root, here, "<Tab>")
+    check("moving right past the edge does too", here is far and visible(here), str(here))
+    check("with rows and headings following", not aligned(), aligned())
+    for _ in range(30):
+        here = press(root, here, "<Up>")
+    for _ in range(10):
+        here = press(root, here, "<Shift-Tab>")
+    check("and back again", here is table.cell(0, 0) and visible(here) and not aligned(),
+          (str(here), aligned()))
+
+    # A cell clicked while only partly in view.
+    app.input_pane.text.focus_force()
+    root.update()
+    part = table.cell(10, 1)
+    row_h = table.cell(0, 0).winfo_height()
+    total = table.n_rows * (table.row_labels[1].winfo_rooty()
+                            - table.row_labels[0].winfo_rooty())
+    step = table.row_labels[1].winfo_rooty() - table.row_labels[0].winfo_rooty()
+    table._yview("moveto", (10 * step + row_h // 2) / total)
+    root.update()
+    check("a cell starts half hidden", part.winfo_ismapped() and not visible(part))
+    part.focus_force()
+    check("focusing it brings all of it into view", visible(part))
+    check("still lined up", not aligned(), aligned())
 
 
 def make_data_object(formats: dict[int, bytes]):

@@ -38,7 +38,7 @@ APP_TITLE = "Studio 5000 Neutral <-> ASCII Rung Converter"
 # Semantic versioning. When it changes, change version_info.txt (the exe's file
 # properties) to match -- test_gui.py checks the two agree -- then tag the commit
 # v<version>.
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 
 # ---------------------------------------------------------------------------
 # USER-EDITABLE INSTRUCTION SET
@@ -1335,6 +1335,92 @@ def convert(text: str) -> Conversion:
 
 
 # ---------------------------------------------------------------------------
+# Matching, shared by Find & Replace and Batch Replace
+# ---------------------------------------------------------------------------
+def needle_pattern(needle: str, whole_word: bool) -> str:
+    """Regex source that finds `needle` literally, optionally only as a whole word."""
+    pat = re.escape(needle)
+    return r"(?<!\w)" + pat + r"(?!\w)" if whole_word else pat
+
+
+# What batch_status reports for each column of row 0.
+BATCH_BLANK = "blank"
+BATCH_FOUND = "found"
+BATCH_MISSING = "not found"
+BATCH_DUPLICATE = "duplicate"   # same as an earlier column, which takes every match
+BATCH_SHADOWED = "shadowed"     # only found inside another column's longer match
+
+
+def _batch_matches(pat: re.Pattern, text: str, include_comments: bool):
+    """Matches of `pat` in `text`, skipping comment lines unless included."""
+    skips = ([] if include_comments
+             else [m.span() for m in COMMENT_LINE.finditer(text)])
+    starts = [s for s, _ in skips]
+    for m in pat.finditer(text):
+        k = bisect.bisect_right(starts, m.start()) - 1
+        if k < 0 or m.start() >= skips[k][1]:
+            yield m
+
+
+def batch_replace(text: str, finds: list[str], values: list[str], *,
+                  match_case: bool, whole_word: bool,
+                  include_comments: bool) -> tuple[str, list[int]]:
+    """Replace every column's find string with its value, all in one pass.
+
+    Returns (new_text, counts), counts[i] being the hits of column i. Because it is
+    one pass, a replacement is never replaced again, so two columns can swap names.
+    Where two finds start at the same place the longest wins. Edge whitespace is
+    ignored; a blank find skips the column and a blank value keeps the original.
+    """
+    finds = [f.strip() for f in finds]
+    counts = [0] * len(finds)
+    # Longest first, since a regex alternation takes the first one that fits. The
+    # sort is stable, so of two identical finds the earlier column wins.
+    order = sorted((i for i, f in enumerate(finds) if f),
+                   key=lambda i: -len(finds[i]))
+    if not order:
+        return text, counts
+    # One group per column, so lastindex says which one matched.
+    pat = re.compile("|".join(f"({needle_pattern(finds[i], whole_word)})"
+                              for i in order),
+                     0 if match_case else re.IGNORECASE)
+    pieces: list[str] = []
+    last = 0
+    for m in _batch_matches(pat, text, include_comments):
+        col = order[m.lastindex - 1]
+        counts[col] += 1
+        value = values[col].strip() if col < len(values) else ""
+        # Joined as plain strings, so backslashes and \1 stay literal.
+        pieces += [text[last:m.start()], value or m.group()]
+        last = m.end()
+    pieces.append(text[last:])
+    return "".join(pieces), counts
+
+
+def batch_status(text: str, finds: list[str], *, match_case: bool,
+                 whole_word: bool, include_comments: bool) -> list[str]:
+    """One BATCH_* value per column of row 0, saying whether it replaces anything."""
+    finds = [f.strip() for f in finds]
+    _, counts = batch_replace(text, finds, [], match_case=match_case,
+                              whole_word=whole_word, include_comments=include_comments)
+    flags = 0 if match_case else re.IGNORECASE
+    out: list[str] = []
+    for i, find in enumerate(finds):
+        if not find:
+            out.append(BATCH_BLANK)
+        # Compared by regex, so "same" means exactly what it does when matching.
+        elif any(re.fullmatch(re.escape(prior), find, flags) for prior in finds[:i]):
+            out.append(BATCH_DUPLICATE)
+        elif counts[i]:
+            out.append(BATCH_FOUND)
+        else:
+            alone = re.compile(needle_pattern(find, whole_word), flags)
+            hit = next(_batch_matches(alone, text, include_comments), None)
+            out.append(BATCH_SHADOWED if hit else BATCH_MISSING)
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Studio rung scrap files (.shs)
 # ---------------------------------------------------------------------------
 # Dragging rungs out of a Studio routine onto the desktop or a folder makes a file
@@ -2031,6 +2117,79 @@ def selftest(verbose: bool = True) -> tuple[int, int, list[str]]:
                    repr((registered.output, registered.warnings)),
                    repr(("XIC(Motor_On)Example_Aoi_1(Tag_A,Tag_B);", []))))
 
+    # 12. Batch Replace.
+    def _batch(text, finds, values, match_case=False, whole_word=False,
+               include_comments=False) -> str:
+        return repr(batch_replace(text, finds, values, match_case=match_case,
+                                  whole_word=whole_word,
+                                  include_comments=include_comments))
+
+    def _status(text, finds, match_case=False, whole_word=False,
+                include_comments=False) -> str:
+        return repr(batch_status(text, finds, match_case=match_case,
+                                 whole_word=whole_word,
+                                 include_comments=include_comments))
+
+    for label, got, want in (
+        ("Batch: needle is escaped", needle_pattern("a[1].b", False), r"a\[1\]\.b"),
+        ("Batch: whole-word needle", needle_pattern("a", True), r"(?<!\w)a(?!\w)"),
+        ("Batch: two columns swap names",
+         _batch("XIC(Tag_A)OTE(Tag_B);", ["Tag_A", "Tag_B"], ["Tag_B", "Tag_A"]),
+         repr(("XIC(Tag_B)OTE(Tag_A);", [1, 1]))),
+        ("Batch: longest find wins",
+         _batch("VFD_10 VFD_101", ["VFD_10", "VFD_101"], ["P", "Q"]),
+         repr(("P Q", [1, 1]))),
+        ("Batch: whole word falls back to the shorter find",
+         _batch("Motor_1.Run Motor_10", ["Motor_1", "Motor_1.Ru"], ["M", "N"],
+                whole_word=True),
+         repr(("M.Run Motor_10", [1, 0]))),
+        ("Batch: finds and values are stripped",
+         _batch("XIC(Tag_A)", [" Tag_A\n", "  "], ["\tTag_C ", "Z"]),
+         repr(("XIC(Tag_C)", [1, 0]))),
+        ("Batch: blank value keeps the original and counts",
+         _batch("tag_a Tag_A", ["TAG_A"], [" "]), repr(("tag_a Tag_A", [2]))),
+        ("Batch: match case",
+         _batch("tag_a Tag_A", ["Tag_A"], ["X"], match_case=True),
+         repr(("tag_a X", [1]))),
+        ("Batch: replacement is literal",
+         _batch("Tag_A", ["Tag_A"], [r"\1\n\g<0>"]), repr((r"\1\n\g<0>", [1]))),
+        ("Batch: comment lines are skipped",
+         _batch("// Tag_A\nXIC(Tag_A);\n  // Tag_A", ["Tag_A"], ["X"]),
+         repr(("// Tag_A\nXIC(X);\n  // Tag_A", [1]))),
+        ("Batch: comment lines included",
+         _batch("// Tag_A\nXIC(Tag_A);", ["Tag_A"], ["X"], include_comments=True),
+         repr(("// X\nXIC(X);", [2]))),
+        ("Batch: no finds", _batch("Tag_A", ["", " "], ["X", "Y"]),
+         repr(("Tag_A", [0, 0]))),
+        ("Batch status",
+         _status("XIC(VFD_101)OTE(Lamp);",
+                 ["VFD_101", " ", "vfd_101", "VFD_10", "Horn", "Lamp"]),
+         repr(["found", "blank", "duplicate", "shadowed", "not found", "found"])),
+        ("Batch status: match case",
+         _status("Tag_A", ["Tag_A", "tag_a"], match_case=True),
+         repr(["found", "not found"])),
+        ("Batch status: whole word",
+         _status("VFD_101", ["VFD_10"], whole_word=True), repr(["not found"])),
+        ("Batch status: only in a comment",
+         _status("// Tag_A\nXIC(B);", ["Tag_A"]), repr(["not found"])),
+        ("Batch status: comments included",
+         _status("// Tag_A\nXIC(B);", ["Tag_A"], include_comments=True),
+         repr(["found"])),
+    ):
+        checks.append((label, got, want))
+    # The replaced text still converts, in both directions.
+    for label, source, want in (
+        ("Neutral", "XIC(VFD_101.Run)OTE(Motor_1);",
+         "XIC VFD_202.Run OTE Motor_2 EOR"),
+        ("ASCII", "XIC VFD_101.Run OTE Motor_1 EOR",
+         "XIC(VFD_202.Run)OTE(Motor_2);"),
+    ):
+        replaced, _ = batch_replace(source, ["VFD_101", "Motor_1"],
+                                    ["VFD_202", "Motor_2"], match_case=False,
+                                    whole_word=False, include_comments=False)
+        checks.append((f"Batch: replaced {label} converts",
+                       convert(replaced).output, want))
+
     for label, got, want in checks:
         if got != want:
             failures.append(_diff(label, got, want))
@@ -2432,6 +2591,7 @@ class DropTarget:
 def launch_gui() -> None:
     import tkinter as tk
     from tkinter import colorchooser, filedialog, messagebox, ttk
+    from tkinter import font as tkfont
 
     MONO = ("Consolas", 10)
     GUTTER_BG = "#f0f0f0"
@@ -2441,6 +2601,51 @@ def launch_gui() -> None:
     ERR_BG = "#ffd9d9"
     ERR_FG = "#8a1f1f"
     FIND_ALL_BG = "#c9c9c9"
+    FOUND_BG = "#d9f2d0"         # Batch Replace: a row 0 string that is found
+    # Why a row 0 cell of the Batch Replace table is yellow.
+    BATCH_HINTS = {
+        BATCH_MISSING: "Not found in the input.",
+        BATCH_DUPLICATE: "Same as an earlier column, which takes every match, so "
+                         "this one replaces nothing.",
+        BATCH_SHADOWED: "Only found inside or overlapping another column's match, "
+                        "so this column replaces nothing.",
+    }
+
+    def work_area(widget) -> tuple[int, int, int, int]:
+        """(left, top, right, bottom) of the usable screen that `widget` is on."""
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class MonitorInfo(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+            user32 = ctypes.WinDLL("user32")     # our own, so argtypes stay ours
+            user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+            user32.MonitorFromPoint.restype = ctypes.c_void_p
+            user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p,
+                                               ctypes.POINTER(MonitorInfo)]
+            point = wintypes.POINT(widget.winfo_rootx(), widget.winfo_rooty())
+            info = MonitorInfo(cbSize=ctypes.sizeof(MonitorInfo))
+            if user32.GetMonitorInfoW(user32.MonitorFromPoint(point, 2),
+                                      ctypes.byref(info)):
+                work = info.rcWork
+                return work.left, work.top, work.right, work.bottom
+        except (AttributeError, OSError):
+            pass                                  # not Windows
+        return 0, 0, widget.winfo_screenwidth(), widget.winfo_screenheight()
+
+    def wrapped_rows(line: str, cols: int) -> int:
+        """Display lines a monospaced `line` takes in a word-wrapping Text `cols`
+        characters wide. Where unsure it errs high, never low."""
+        line = line.rstrip()                # trailing spaces don't wrap
+        rows, start = 1, 0
+        while len(line) - start > cols:
+            space = line.rfind(" ", start, start + cols + 1)
+            start = space + 1 if space >= 0 else start + cols
+            rows += 1
+        return rows
 
     class ProxyText(tk.Text):
         """A Text widget that emits <<Changed>> for edits and scrolls, including
@@ -2786,7 +2991,8 @@ def launch_gui() -> None:
 
         def show(self):
             self._job = None
-            if self.window is not None or not self.widget.winfo_ismapped():
+            if (self.window is not None or not self.text
+                    or not self.widget.winfo_ismapped()):
                 return
             x = self.widget.winfo_rootx()
             y = self.widget.winfo_rooty() + self.widget.winfo_height() + 2
@@ -2803,6 +3009,799 @@ def launch_gui() -> None:
             if self.window is not None:
                 self.window.destroy()
                 self.window = None
+
+    class TextCell:
+        """One Neutral or ASCII cell: a Copy button and a preview icon."""
+
+        def __init__(self, frame, copy_button, icon):
+            self.frame, self.copy_button, self.icon = frame, copy_button, icon
+            self.enabled = True
+
+        def set_enabled(self, enabled: bool) -> None:
+            self.enabled = enabled
+            self.copy_button.state(["!disabled"] if enabled else ["disabled"])
+            # A magnifying glass, drawn: emoji and rare glyphs look poor in Tk.
+            colour = "#404040" if enabled else "#c0c0c0"
+            self.icon.itemconfigure("lens", outline=colour)
+            self.icon.itemconfigure("handle", fill=colour)
+
+    class BatchTable(ttk.Frame):
+        """The Batch Replace table. Row 0 holds the strings to find, each later row
+        one routine's replacements. The two text columns copy or preview that
+        row's whole routine.
+
+        `side` is "input" or "output", `r` a row number and `k` a Rep column
+        counted from 0 (k=0 is Rep1). The row numbers, headings and text columns
+        sit on their own canvases, so they stay put while the Rep cells scroll.
+        """
+
+        MIN_ROWS = 2
+        MIN_COLS = 2
+        SIDES = ("input", "output")
+        REFRESH_MS = 200
+        PREVIEW_OPEN_MS = 150
+        PREVIEW_CLOSE_MS = 300
+
+        def __init__(self, master, app):
+            super().__init__(master)
+            self.app = app
+            self.cells: list[list[tk.Entry]] = []       # cells[r][k]
+            self.text_cells: list[list[TextCell]] = []  # text_cells[r][0 or 1]
+            self.row_labels: list[tk.Label] = []
+            self.rep_headings: list[tk.Label] = []
+            self._n_cols = 0
+            self._refresh_job = None
+            self._open_job = None
+            self._close_job = None
+            self._loading = False
+            self.menu: tk.Menu | None = None
+            self.preview: tk.Toplevel | None = None
+            self.preview_pane = None
+            self.preview_message = None
+            self.preview_key: tuple[int, str] | None = None
+            self._preview_content = None
+            self._wheel_tag = f"BatchWheel{id(self)}"
+
+            bar = ttk.Frame(self)
+            bar.pack(fill="x", pady=(2, 2))
+            self.copy_input_all_button = ttk.Button(
+                bar, text="Copy Input All", command=lambda: self.copy_all("input"))
+            self.copy_input_all_button.pack(side="left")
+            self.copy_output_all_button = ttk.Button(
+                bar, text="Copy Output All", command=lambda: self.copy_all("output"))
+            self.copy_output_all_button.pack(side="left", padx=(4, 0))
+
+            # Every row and column has a fixed size, so the four parts line up.
+            char = tkfont.Font(font=MONO).measure("0")
+            probe_button = ttk.Button(self, text="Copy", width=5)
+            probe_entry = tk.Entry(self, font=MONO)
+            self.row_h = max(probe_button.winfo_reqheight(),
+                             probe_entry.winfo_reqheight()) + 2
+            self.num_w = char * 4 + 8
+            self.text_w = probe_button.winfo_reqwidth() + 34
+            self.rep_w = char * 22 + 8
+            probe_button.destroy()
+            probe_entry.destroy()
+
+            grid = ttk.Frame(self)
+            grid.pack(fill="both", expand=True)
+            fixed_w = self.num_w + 2 * self.text_w
+
+            def canvas(width, height):
+                return tk.Canvas(grid, width=width, height=height, borderwidth=0,
+                                 highlightthickness=0)
+
+            self.corner = canvas(fixed_w, self.row_h)
+            self.head = canvas(1, self.row_h)
+            self.left = canvas(fixed_w, 1)
+            self.body = canvas(1, 1)
+            self.vbar = ttk.Scrollbar(grid, orient="vertical", command=self._yview)
+            self.hbar = ttk.Scrollbar(grid, orient="horizontal", command=self._xview)
+            self.corner.grid(row=0, column=0, sticky="nsew")
+            self.head.grid(row=0, column=1, sticky="nsew")
+            self.left.grid(row=1, column=0, sticky="nsew")
+            self.body.grid(row=1, column=1, sticky="nsew")
+            self.vbar.grid(row=1, column=2, sticky="ns")
+            self.hbar.grid(row=2, column=1, sticky="ew")
+            grid.rowconfigure(1, weight=1)
+            grid.columnconfigure(1, weight=1)
+            # No scroll increments: Tk would round a view to them, which can
+            # leave the focused cell partly hidden.
+            self.body.config(yscrollcommand=self.vbar.set, xscrollcommand=self.hbar.set)
+            self.body.bind("<Configure>", lambda e: self._set_regions())
+
+            self.side_headings = [
+                self._heading(self.corner, self.num_w + i * self.text_w, self.text_w)
+                for i in range(2)]
+            self._heading(self.corner, 0, self.num_w)
+            self.side_headings[0].config(text="Neutral")
+            self.side_headings[1].config(text="ASCII")
+
+            self.bind_class(self._wheel_tag, "<MouseWheel>", self._on_wheel)
+            self.bind_class(self._wheel_tag, "<Shift-MouseWheel>", self._on_shift_wheel)
+            for widget in (self.corner, self.head, self.left, self.body):
+                self._wheel(widget)
+
+            for _ in range(self.MIN_COLS):
+                self._add_column()
+            for _ in range(self.MIN_ROWS):
+                self._add_row()
+
+        # -- construction -------------------------------------------------
+        def _wheel(self, *widgets):
+            for widget in widgets:
+                widget.bindtags((self._wheel_tag,) + widget.bindtags())
+
+        def _place(self, canvas, widget, x, y, width):
+            widget.item = canvas.create_window(x, y, anchor="nw", window=widget,
+                                               width=width, height=self.row_h)
+
+        def _heading(self, canvas, x, width):
+            label = tk.Label(canvas, bg=GUTTER_BG, relief="groove", borderwidth=1,
+                             font=("Segoe UI", 9, "bold"))
+            self._place(canvas, label, x, 0, width)
+            self._wheel(label)
+            return label
+
+        @property
+        def n_rows(self) -> int:
+            return len(self.cells)
+
+        @property
+        def n_cols(self) -> int:
+            return self._n_cols
+
+        def _add_column(self):
+            k = self._n_cols
+            self._n_cols += 1
+            heading = self._heading(self.head, k * self.rep_w, self.rep_w)
+            heading.config(text=f"Rep{k + 1}")
+            self.rep_headings.append(heading)
+            for r in range(len(self.cells)):
+                self.cells[r].append(self._new_cell(r, k))
+            self._set_regions()
+
+        def _remove_column(self):
+            self._n_cols -= 1
+            heading = self.rep_headings.pop()
+            self.head.delete(heading.item)
+            heading.destroy()
+            for row in self.cells:
+                self._remove_cell(row.pop())
+            self._set_regions()
+
+        def _add_row(self):
+            r = len(self.cells)
+            y = r * self.row_h
+            number = tk.Label(self.left, text=str(r), bg=GUTTER_BG, fg=GUTTER_FG,
+                              font=MONO, relief="groove", borderwidth=1)
+            self._place(self.left, number, 0, y, self.num_w)
+            self._wheel(number)
+            self.row_labels.append(number)
+            self.text_cells.append([self._new_text_cell(r, i) for i in range(2)])
+            self.cells.append([])
+            for k in range(self._n_cols):
+                self.cells[r].append(self._new_cell(r, k))
+            self._set_regions()
+
+        def _remove_row(self):
+            number = self.row_labels.pop()
+            self.left.delete(number.item)
+            number.destroy()
+            for cell in self.text_cells.pop():
+                self.left.delete(cell.frame.item)
+                cell.frame.destroy()
+            for entry in self.cells.pop():
+                self._remove_cell(entry)
+            self._set_regions()
+
+        def _new_cell(self, r, k):
+            var = tk.StringVar(self)
+            entry = tk.Entry(self.body, textvariable=var, font=MONO, relief="solid",
+                             borderwidth=1, highlightthickness=1, bg="white",
+                             highlightcolor="#0078d7", highlightbackground="#e0e0e0")
+            entry.var, entry.pos = var, (r, k)
+            self._place(self.body, entry, k * self.rep_w, r * self.row_h, self.rep_w)
+            self._wheel(entry)
+            var.trace_add("write", lambda *a: self.schedule_refresh())
+            entry.hint = HoverHint(entry, "")
+            entry.bind("<FocusIn>", lambda e: self.see(*entry.pos))
+            entry.bind("<FocusOut>", lambda e: self._loading or self.commit())
+            entry.bind("<Tab>", lambda e: self._move(entry, "next"))
+            entry.bind("<Shift-Tab>", lambda e: self._move(entry, "previous"))
+            for key, where in (("<Return>", "down"), ("<KP_Enter>", "down"),
+                               ("<Down>", "down"), ("<Up>", "up")):
+                entry.bind(key, lambda e, w=where: self._move(entry, w))
+            entry.bind("<<Paste>>", lambda e: self._paste(entry))
+            # Tk's own Ctrl+H in an Entry deletes a character.
+            entry.bind("<Control-h>",
+                       lambda e: (self.app.toggle_find(True), "break")[1])
+            entry.bind("<Button-3>",
+                       lambda e: self._popup(self.cell_menu(*entry.pos), e))
+            return entry
+
+        def _remove_cell(self, entry):
+            entry.hint.hide()
+            self.body.delete(entry.item)
+            entry.destroy()
+
+        def _new_text_cell(self, r, i):
+            side = self.SIDES[i]
+            frame = tk.Frame(self.left, borderwidth=0)
+            button = ttk.Button(frame, text="Copy", width=5, takefocus=False,
+                                command=lambda: self.copy_row(r, side))
+            button.pack(side="left", padx=(2, 0))
+            icon = tk.Canvas(frame, width=22, height=22, borderwidth=0,
+                             highlightthickness=0)
+            icon.create_oval(4, 4, 14, 14, width=2, tags="lens")
+            icon.create_line(13, 13, 19, 19, width=3, tags="handle")
+            icon.pack(side="right", padx=(0, 4))
+            self._place(self.left, frame, self.num_w + i * self.text_w,
+                        r * self.row_h, self.text_w)
+            self._wheel(frame, button)
+            icon.bind("<Enter>", lambda e: self._preview_enter(r, side))
+            icon.bind("<Leave>", self._preview_leave)
+            icon.bind("<Button-1>", lambda e: self.show_preview(r, side))
+            icon.bind("<ButtonRelease-1>", self._on_preview_release)
+            icon.bind("<MouseWheel>", lambda e: self._on_icon_wheel(e, r, side))
+            icon.bind("<Shift-MouseWheel>", self._on_shift_wheel)
+            for widget in (frame, button, icon):
+                widget.bind("<Button-3>",
+                            lambda e: self._popup(self.row_menu(r), e))
+            return TextCell(frame, button, icon)
+
+        # -- values -------------------------------------------------------
+        def cell(self, r: int, k: int):
+            return self.cells[r][k]
+
+        def value(self, r: int, k: int) -> str:
+            return self.cells[r][k].get()
+
+        def set_value(self, r: int, k: int, text: str) -> None:
+            self.cells[r][k].var.set(text)
+
+        def grid_values(self) -> list[list[str]]:
+            return [[entry.get() for entry in row] for row in self.cells]
+
+        def row_in_use(self, r: int) -> bool:
+            return any(entry.get().strip() for entry in self.cells[r])
+
+        def _column_in_use(self, k: int) -> bool:
+            return any(row[k].get().strip() for row in self.cells)
+
+        def ensure_blank(self) -> None:
+            """Keep one blank row and one blank column at the end."""
+            if self.row_in_use(self.n_rows - 1):
+                self._add_row()
+                self.schedule_refresh()
+            if self._column_in_use(self.n_cols - 1):
+                self._add_column()
+                self.schedule_refresh()
+
+        def commit(self) -> None:
+            """The user has left a cell (never called while they are typing in it)."""
+            if self.winfo_exists():
+                self.ensure_blank()
+
+        def on_click(self, event) -> None:
+            """A click anywhere else leaves the cell, even on a widget that doesn't
+            take the focus, such as a label or a Copy button."""
+            try:
+                focus = self.focus_get()
+            except KeyError:
+                focus = None
+            if event.widget is not focus:
+                self.commit()
+
+        def delete_row(self, r: int) -> None:
+            if not 0 < r < self.n_rows:
+                return
+            grid = self.grid_values()
+            del grid[r]
+            self._load(grid)
+            self.app.status.config(text=f"Deleted row {r}.")
+
+        def delete_column(self, k: int) -> None:
+            if not 0 <= k < self.n_cols:
+                return
+            grid = self.grid_values()
+            for row in grid:
+                del row[k]
+            self._load(grid)
+            self.app.status.config(text=f"Deleted column Rep{k + 1}.")
+
+        def _load(self, grid) -> None:
+            """Put `grid` in the table, adding or removing cells to fit it."""
+            self.close_preview()
+            self._loading = True
+            try:
+                rows = max(self.MIN_ROWS, len(grid))
+                cols = max([self.MIN_COLS] + [len(row) for row in grid])
+                while self.n_cols > cols:
+                    self._remove_column()
+                while self.n_cols < cols:
+                    self._add_column()
+                while self.n_rows > rows:
+                    self._remove_row()
+                while self.n_rows < rows:
+                    self._add_row()
+                for r in range(rows):
+                    for k in range(cols):
+                        row = grid[r] if r < len(grid) else []
+                        self.set_value(r, k, row[k] if k < len(row) else "")
+            finally:
+                self._loading = False
+            self.ensure_blank()
+            self.refresh()
+
+        # -- keyboard, paste and menus ------------------------------------
+        def _move(self, entry, where: str):
+            self.ensure_blank()     # first, so there is a new cell to move into
+            r, k = entry.pos
+            if where == "next":
+                r, k = (r, k + 1) if k + 1 < self.n_cols else (r + 1, 0)
+            elif where == "previous":
+                r, k = (r, k - 1) if k > 0 else (r - 1, self.n_cols - 1)
+            else:
+                r += 1 if where == "down" else -1
+            if 0 <= r < self.n_rows:
+                self.focus_cell(r, k)
+            return "break"
+
+        def focus_cell(self, r: int, k: int) -> None:
+            entry = self.cells[r][k]
+            self.see(r, k)
+            entry.focus_set()
+            entry.selection_range(0, "end")
+            entry.icursor("end")
+
+        def _paste(self, entry):
+            try:
+                text = self.clipboard_get()
+            except tk.TclError:
+                return "break"
+            # A cell copied in Excel ends with a newline.
+            body = text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+            # Tested before stripping: a leading tab or newline is an empty first cell.
+            if "\t" not in body and "\n" not in body:
+                if entry.selection_present():
+                    entry.delete("sel.first", "sel.last")
+                entry.insert("insert", body.strip())
+                return "break"
+            # Several cells: fill right and down from this one.
+            r0, k0 = entry.pos
+            for dr, line in enumerate(body.split("\n")):
+                for dk, value in enumerate(line.split("\t")):
+                    while r0 + dr >= self.n_rows:
+                        self._add_row()
+                    while k0 + dk >= self.n_cols:
+                        self._add_column()
+                    self.set_value(r0 + dr, k0 + dk, value.strip())
+            self.ensure_blank()
+            return "break"
+
+        def _new_menu(self):
+            if self.menu is not None:
+                self.menu.destroy()
+            self.menu = tk.Menu(self, tearoff=0)
+            return self.menu
+
+        def cell_menu(self, r: int, k: int):
+            """Right-click menu of a Rep cell."""
+            menu = self._new_menu()
+            menu.add_command(label=f"Delete row {r}",
+                             state="normal" if r else "disabled",
+                             command=lambda: self.delete_row(r))
+            menu.add_command(label=f"Delete column Rep{k + 1}",
+                             command=lambda: self.delete_column(k))
+            return menu
+
+        def row_menu(self, r: int):
+            """Right-click menu of a text cell; row 0 has none."""
+            if r == 0:
+                return None
+            menu = self._new_menu()
+            menu.add_command(label=f"Delete row {r}",
+                             command=lambda: self.delete_row(r))
+            return menu
+
+        def _popup(self, menu, event):
+            self.on_click(event)    # "break" below would skip the window's binding
+            if menu is not None:
+                self.close_preview()
+                menu.tk_popup(event.x_root, event.y_root)
+            return "break"
+
+        # -- scrolling ----------------------------------------------------
+        def _set_regions(self):
+            width = max(self.n_cols * self.rep_w, self.body.winfo_width())
+            height = max(len(self.cells) * self.row_h, self.body.winfo_height())
+            self.body.config(scrollregion=(0, 0, width, height))
+            self.head.config(scrollregion=(0, 0, width, self.row_h))
+            fixed_w = self.num_w + 2 * self.text_w
+            self.left.config(scrollregion=(0, 0, fixed_w, height))
+
+        def _yview(self, *args):
+            self.body.yview(*args)
+            self.left.yview_moveto(self.body.yview()[0])
+
+        def _xview(self, *args):
+            self.body.xview(*args)
+            self.head.xview_moveto(self.body.xview()[0])
+
+        def _on_wheel(self, event):
+            self._yview("scroll", -1 if event.delta > 0 else 1, "units")
+            return "break"
+
+        def _on_shift_wheel(self, event):
+            self._xview("scroll", -1 if event.delta > 0 else 1, "units")
+            return "break"
+
+        def see(self, r: int, k: int) -> None:
+            """Scroll so that Rep cell (r, k) is in view."""
+            self.update_idletasks()
+            self._set_regions()
+            for start, size, visible, total, view, scroll in (
+                    (r * self.row_h, self.row_h, self.body.winfo_height(),
+                     max(len(self.cells) * self.row_h, self.body.winfo_height()),
+                     self.body.yview, self._yview),
+                    (k * self.rep_w, self.rep_w, self.body.winfo_width(),
+                     max(self.n_cols * self.rep_w, self.body.winfo_width()),
+                     self.body.xview, self._xview)):
+                if visible <= 1:
+                    continue        # not on screen yet
+                first = view()[0] * total
+                if start < first:
+                    scroll("moveto", start / total)
+                elif start + size > first + visible:
+                    scroll("moveto", min(start, start + size - visible) / total)
+
+        # -- rows as routines ---------------------------------------------
+        def _match_options(self) -> dict:
+            app = self.app
+            return dict(match_case=app.case_var.get(), whole_word=app.word_var.get(),
+                        include_comments=app.comments_var.get())
+
+        def compute_rows(self, rows):
+            """Work out each row's routine from the live input and cells. Returns
+            (base, results): base is the original's Conversion, or None when there
+            is no valid conversion; results maps a row to (Conversion, "") or to
+            (None, reason it must not be copied)."""
+            text = self.app.input_pane.get()
+
+            def converted(source):
+                try:
+                    return convert(source), ""
+                except ConversionError as exc:
+                    return None, str(exc)
+                except Exception as exc:            # noqa: BLE001 - as do_convert
+                    return None, f"{type(exc).__name__}: {exc}"
+
+            base, _ = converted(text)
+            if base is None or not base.output:
+                return None, {r: (None, "the input has no valid conversion")
+                              for r in rows}
+            values = self.grid_values()
+            results = {}
+            for r in rows:
+                if r == 0:
+                    results[r] = (base, "")
+                    continue
+                new_text, _ = batch_replace(text, values[0], values[r],
+                                            **self._match_options())
+                result, why = converted(new_text)
+                if result is None:
+                    reason = f"the replaced text does not convert ({why})"
+                elif result.kind != base.kind:
+                    reason = (f"the replaced text reads as {result.kind or 'empty'}, "
+                              f"not {base.kind}")
+                elif result.rung_count != base.rung_count:
+                    reason = (f"the replaced text has {result.rung_count} rung(s), "
+                              f"the original {base.rung_count}")
+                else:
+                    reason = ""
+                results[r] = (None if reason else result, reason)
+            return base, results
+
+        def _cautions(self, base, results, named: bool) -> list[str]:
+            """What to check after a copy. `named` adds the row numbers."""
+            text = self.app.input_pane.get()
+            values = self.grid_values()
+            statuses = batch_status(text, values[0], **self._match_options())
+
+            def where(rows):
+                if not named:
+                    return ""
+                return (f" in row{'' if len(rows) == 1 else 's'} "
+                        + ", ".join(map(str, rows)))
+
+            out = []
+            for k, status in enumerate(statuses):
+                name = f"Rep{k + 1}"
+                if status == BATCH_BLANK:
+                    ignored = [r for r in results if r and values[r][k].strip()]
+                    if ignored:
+                        out.append(f"{name} ignored{where(ignored)} (row 0 is blank)")
+                    continue
+                blank = [r for r in results if r and not values[r][k].strip()]
+                if blank:
+                    out.append(f"{name} blank{where(blank)} (original kept)")
+                if status == BATCH_MISSING:
+                    out.append(f"{name} row 0 text not found")
+                elif status == BATCH_DUPLICATE:
+                    out.append(f"{name} replaces nothing (same as an earlier column)")
+                elif status == BATCH_SHADOWED:
+                    out.append(f"{name} replaces nothing (another column's match "
+                               f"covers it)")
+            new: dict[str, list[int]] = {}
+            for r, (result, _) in results.items():
+                for warning in result.warnings:
+                    if warning not in base.warnings:
+                        new.setdefault(warning, []).append(r)
+            for warning, rows in new.items():
+                out.append(f"warning{where(rows)}: {warning}")
+            return out
+
+        def _finish_copy(self, value: str, what: str, cautions: list[str]):
+            self.app._to_clipboard(value, what)
+            if value and cautions:
+                self.app.status.config(text=self.app.status.cget("text")
+                                       + "  Check: " + "; ".join(cautions) + ".")
+
+        def copy_row(self, r: int, side: str) -> bool:
+            """A text cell's Copy button: that routine as one line."""
+            self.ensure_blank()
+            if r >= self.n_rows or (r and not self.row_in_use(r)):
+                return False
+            base, results = self.compute_rows([r])
+            result, reason = results[r]
+            if result is None:
+                self.app.status.config(text=f"Row {r} not copied: {reason}.")
+                return False
+            value, kind = ((result.input_single, result.kind) if side == "input"
+                           else (result.output, result.output_kind))
+            self._finish_copy(value, f"row {r} ({kind})",
+                              self._cautions(base, results, named=False))
+            return True
+
+        def copy_all(self, side: str) -> bool:
+            """Copy Input All / Copy Output All: every routine in use, row 0 first,
+            as one line. Either all of them or nothing."""
+            self.ensure_blank()
+            rows = [r for r in range(self.n_rows) if r == 0 or self.row_in_use(r)]
+            base, results = self.compute_rows(rows)
+            title = f"Copy {side.title()} All"
+            if base is None:
+                self.app.status.config(
+                    text=f"{title} copied nothing: the input has no valid conversion.")
+                return False
+            failed: dict[str, list[int]] = {}       # reason -> rows, to stay short
+            for r, (result, why) in results.items():
+                if result is None:
+                    failed.setdefault(why, []).append(r)
+            if failed:
+                reasons = "; ".join(
+                    f"row{'' if len(bad) == 1 else 's'} {', '.join(map(str, bad))}: {why}"
+                    for why, bad in failed.items())
+                self.app.status.config(text=f"{title} copied nothing. {reasons}.")
+                return False
+            done = [results[r][0] for r in rows]
+            kind = base.kind if side == "input" else base.output_kind
+            pieces = [c.input_single if side == "input" else c.output for c in done]
+            # Joined as convert() joins rungs. In ASCII every rung after the first
+            # starts with SOR, and that includes each later routine's first rung.
+            if kind == "ASCII":
+                value = " ".join(pieces[:1] + ["SOR " + p for p in pieces[1:]])
+            else:
+                value = "".join(pieces)
+            rungs = sum(c.rung_count for c in done)
+            # convert() drops one trailing empty rung. Give it a spare one to drop,
+            # or a last routine that ends in an empty rung would seem to lose it.
+            spare = " SOR EOR" if kind == "ASCII" else ";"
+            try:
+                check = convert(value + spare)
+                reads_back = check.kind == kind and check.rung_count == rungs
+            except Exception:                       # noqa: BLE001 - refuse instead
+                reads_back = False
+            if not reads_back:
+                self.app.status.config(
+                    text=f"{title} copied nothing: the joined text would not read "
+                         f"back as {rungs} rung(s) of {kind}.")
+                return False
+            self._finish_copy(
+                value,
+                f"all {side}: {len(rows)} routine{'' if len(rows) == 1 else 's'}, "
+                f"{rungs} rung(s), {kind}",
+                self._cautions(base, results, named=True))
+            return True
+
+        # -- colours, headings and button states --------------------------
+        def schedule_refresh(self) -> None:
+            """Refresh shortly, so typing doesn't rescan the input on every key."""
+            if self._refresh_job is not None:
+                self.after_cancel(self._refresh_job)
+            self._refresh_job = self.after(self.REFRESH_MS, self.refresh)
+
+        def refresh(self) -> None:
+            if self._refresh_job is not None:
+                self.after_cancel(self._refresh_job)
+                self._refresh_job = None
+            if not self.app.batch_var.get():
+                return              # hidden; showing the table refreshes it
+            text = self.app.input_pane.get()
+            values = self.grid_values()
+            finds = values[0]
+            statuses = batch_status(text, finds, **self._match_options())
+            used = [self.row_in_use(r) for r in range(self.n_rows)]
+            for r, row in enumerate(self.cells):
+                for k, entry in enumerate(row):
+                    colour, hint = "white", ""
+                    find = finds[k].strip()
+                    if r == 0:
+                        status = statuses[k]
+                        if status == BATCH_FOUND:
+                            colour = FOUND_BG
+                        elif status != BATCH_BLANK:
+                            colour, hint = WARN_BG, BATCH_HINTS[status]
+                        elif any(values[n][k].strip() for n in range(1, self.n_rows)):
+                            colour = WARN_BG
+                            hint = "Row 0 is blank, so this column replaces nothing."
+                    elif find and used[r] and not values[r][k].strip():
+                        colour = WARN_BG
+                        hint = f"Blank: this routine keeps the original, {find}"
+                    entry.config(bg=colour)
+                    if entry.hint.text != hint:
+                        entry.hint.hide()
+                        entry.hint.text = hint
+
+            reverse = self.app.output_label.cget("text") == "Neutral"
+            names = ("ASCII", "Neutral") if reverse else ("Neutral", "ASCII")
+            for heading, name in zip(self.side_headings, names):
+                heading.config(text=name)
+
+            valid = bool(self.app.current_output)
+            for r, pair in enumerate(self.text_cells):
+                for cell in pair:
+                    cell.set_enabled(valid and (r == 0 or used[r]))
+            for button in (self.copy_input_all_button, self.copy_output_all_button):
+                button.state(["!disabled"] if valid else ["disabled"])
+
+            # An open preview must not go on showing an old result.
+            if self.preview_key is not None:
+                r, side = self.preview_key
+                if (not self.text_cells[r][self.SIDES.index(side)].enabled
+                        or self._content(r, side) != self._preview_content):
+                    self.close_preview()
+
+        # -- preview popup ------------------------------------------------
+        def _content(self, r: int, side: str):
+            """(kind, lines, reason): what the preview of a text cell shows."""
+            _, results = self.compute_rows([r])
+            result, reason = results[r]
+            if result is None:
+                return None, (), reason
+            if side == "input":
+                return result.kind, tuple(result.input_lines), ""
+            return result.output_kind, tuple(result.output_lines), ""
+
+        def _cancel_jobs(self):
+            for name in ("_open_job", "_close_job"):
+                job = getattr(self, name)
+                if job is not None:
+                    self.after_cancel(job)
+                    setattr(self, name, None)
+
+        def _preview_enter(self, r: int, side: str):
+            self._cancel_jobs()
+            if self.preview_key != (r, side):
+                self._open_job = self.after(self.PREVIEW_OPEN_MS,
+                                            lambda: self.show_preview(r, side))
+
+        def _preview_stay(self, _event=None):
+            self._cancel_jobs()
+
+        def _preview_leave(self, event=None):
+            """Close shortly after the pointer leaves both the icon and the popup."""
+            self._cancel_jobs()
+            # A held button is a drag, from the icon or the popup's scrollbar. The
+            # release decides.
+            if event is not None and isinstance(event.state, int) and event.state & 0x100:
+                return
+            self._close_job = self.after(self.PREVIEW_CLOSE_MS, self.close_preview)
+
+        def _on_preview_release(self, event):
+            under = self.winfo_containing(event.x_root, event.y_root)
+            if under is not None and self.preview_key is not None:
+                r, side = self.preview_key
+                if (under is self.text_cells[r][self.SIDES.index(side)].icon
+                        or str(under).startswith(str(self.preview))):
+                    return
+            self._preview_leave()
+
+        def _on_icon_wheel(self, event, r, side):
+            if self.preview_key == (r, side):
+                self.preview_pane.text.yview_scroll(-3 if event.delta > 0 else 3, "units")
+                return "break"
+            return self._on_wheel(event)
+
+        def _build_preview(self):
+            win = tk.Toplevel(self)
+            win.withdraw()
+            win.wm_overrideredirect(True)
+            frame = tk.Frame(win, borderwidth=1, relief="solid", bg="white")
+            frame.pack(fill="both", expand=True)
+            pane = RungPane(frame, editable=False)
+            pane.set_wrap(True)
+            pane.text.config(takefocus=0)
+            pane.text.bind("<Button-1>", lambda e: "break")     # never takes focus
+            pane.gutter.bind("<MouseWheel>", lambda e: pane.text.yview_scroll(
+                -3 if e.delta > 0 else 3, "units"))
+            message = tk.Label(frame, bg=WARN_BG, fg=WARN_FG, justify="left",
+                               anchor="nw", padx=8, pady=6, wraplength=420)
+            # Bindings on a Toplevel also fire for everything inside it.
+            win.bind("<Enter>", self._preview_stay)
+            win.bind("<Leave>", self._preview_leave)
+            win.bind("<ButtonRelease-1>", self._on_preview_release)
+            self.preview, self.preview_pane, self.preview_message = win, pane, message
+
+        def show_preview(self, r: int, side: str) -> None:
+            self._cancel_jobs()
+            if (r >= self.n_rows or not self.winfo_ismapped()
+                    or not self.text_cells[r][self.SIDES.index(side)].enabled):
+                return
+            content = self._content(r, side)
+            if self.preview is None:
+                self._build_preview()
+            elif self.preview_key == (r, side) and content == self._preview_content:
+                return
+            win, pane, message = self.preview, self.preview_pane, self.preview_message
+            self.preview_key, self._preview_content = (r, side), content
+            kind, lines, reason = content
+            icon = self.text_cells[r][self.SIDES.index(side)].icon
+            left, top, right, bottom = work_area(icon)
+            max_w, max_h = int((right - left) * 0.6), int((bottom - top) * 0.7)
+            win.withdraw()
+            if reason:
+                pane.pack_forget()
+                message.config(text=f"Row {r} cannot be copied: {reason}.")
+                message.pack(fill="both", expand=True)
+                win.update_idletasks()
+                width, height = win.winfo_reqwidth(), win.winfo_reqheight()
+            else:
+                message.pack_forget()
+                pane.pack(fill="both", expand=True)
+                body = "\n".join(lines)
+                pane.configure_syntax(self.app.syntax_colors)
+                pane.set(body)
+                pane.apply_spans(highlight_spans(body, kind))
+                pane.text.yview_moveto(0)
+                font = tkfont.Font(font=MONO)
+                # Gutter and scrollbar, then the longest line and a little room.
+                extra = 46 + pane.vbar.winfo_reqwidth() + 12
+                shown = [x.expandtabs() for x in body.split("\n")]
+                widths = [font.measure(x) for x in shown]
+                width = max(260, min(max_w, extra + max(widths)))
+                # The height is worked out, not read from the widget: it has no
+                # width until the window has been shown, and counting a long
+                # routine's pixels takes seconds.
+                room = width - extra + 6            # what is left for text
+                cols = max(1, room // font.measure("0"))
+                rows = sum(1 if w <= room else wrapped_rows(x, cols)
+                           for x, w in zip(shown, widths))
+                height = min(max_h, rows * font.metrics("linespace") + 10)
+            x = icon.winfo_rootx() + icon.winfo_width() + 4
+            if x + width > right:
+                x = max(left, icon.winfo_rootx() - width - 4)
+            y = max(top, min(icon.winfo_rooty(), bottom - height))
+            win.geometry(f"{width}x{height}+{x}+{y}")
+            win.deiconify()
+            win.lift()
+
+        def close_preview(self) -> None:
+            self._cancel_jobs()
+            self.preview_key = self._preview_content = None
+            if self.preview is not None and self.preview.winfo_exists():
+                self.preview.withdraw()
 
     class App(ttk.Frame):
         def __init__(self, master):
@@ -2829,6 +3828,8 @@ def launch_gui() -> None:
             self.word_var = tk.BooleanVar(value=False)
             self.comments_var = tk.BooleanVar(value=False)   # Include comments
             self.hilite_var = tk.BooleanVar(value=True)
+            self.batch_var = tk.BooleanVar(value=False)      # Batch Replace
+            self.batch_fraction = 0.5    # the table's share of the panes' height
             self.find_var = tk.StringVar()
             self.repl_var = tk.StringVar()
             self.find_history: list[str] = []
@@ -2841,6 +3842,11 @@ def launch_gui() -> None:
             self._build_panes()
             self._build_status()
             self._build_menu(master)
+            # The match options also decide what the Batch Replace table finds.
+            for var in (self.case_var, self.word_var, self.comments_var):
+                var.trace_add("write", lambda *a: self.batch_table.schedule_refresh())
+            for button in ("<Button-1>", "<Button-3>"):
+                master.bind_all(button, self._on_any_click, add="+")
 
             self.input_pane.configure_syntax(self.syntax_colors)
             self.output_pane.configure_syntax(self.syntax_colors)
@@ -2863,6 +3869,9 @@ def launch_gui() -> None:
             # The top-level window's handle only exists once Tk has mapped it.
             top = self.winfo_toplevel()
             top.bind("<Map>", lambda e: e.widget is top and self._enable_drop(), add="+")
+            # The popup has no frame of its own, so it wouldn't minimise with us.
+            top.bind("<Unmap>", lambda e: e.widget is top
+                     and self.batch_table.close_preview(), add="+")
             self.bind("<Destroy>", lambda e: e.widget is self and self.drop_target
                       and self.drop_target.revoke())
 
@@ -2914,8 +3923,10 @@ def launch_gui() -> None:
             bar = ttk.Frame(self)
             bar.pack(fill="x", pady=(0, 4))
             self.optionsbar = bar
+            ttk.Checkbutton(bar, text="Batch Replace", variable=self.batch_var,
+                            command=self.toggle_batch).pack(side="left")
             ttk.Checkbutton(bar, text="Word wrap", underline=0, variable=self.wrap_var,
-                            command=self.apply_wrap).pack(side="left")
+                            command=self.apply_wrap).pack(side="left", padx=(6, 0))
             ttk.Checkbutton(bar, text="Sync scroll", variable=self.sync_var).pack(side="left", padx=(6, 0))
 
             self.find_options = ttk.Frame(bar)
@@ -2976,8 +3987,18 @@ def launch_gui() -> None:
             self.find_visible = True
 
         def _build_panes(self):
-            panes = ttk.PanedWindow(self, orient="horizontal")
-            panes.pack(fill="both", expand=True)
+            # The panes above and, when Batch Replace is ticked, its table below.
+            # The fixed height stops the children's sizes squeezing the status bar.
+            self.vpanes = ttk.PanedWindow(self, orient="vertical", height=100)
+            self.vpanes.pack(fill="both", expand=True)
+            panes = ttk.PanedWindow(self.vpanes, orient="horizontal")
+            self.panes = panes
+            self.vpanes.add(panes, weight=1)
+            self.batch_table = BatchTable(self.vpanes, self)
+            self.vpanes.bind("<Configure>",
+                             lambda e: self.after_idle(self._place_batch_sash))
+            self.vpanes.bind("<ButtonRelease-1>",
+                             lambda e: self._remember_batch_sash())
 
             left = ttk.Frame(panes)
             head_l = ttk.Frame(left)
@@ -3005,6 +4026,9 @@ def launch_gui() -> None:
             self.status = ttk.Label(self, text="Paste rungs copied from Studio 5000 into the "
                                                "input pane.", foreground="#555")
             self.status.pack(fill="x", pady=(4, 0))
+            # A Batch Replace copy can have a lot to say.
+            self.status.bind("<Configure>", lambda e: self.status.config(
+                wraplength=max(200, e.width - 4)))
 
         def _build_menu(self, master):
             menubar = tk.Menu(master)
@@ -3059,6 +4083,7 @@ def launch_gui() -> None:
                 self._conversion_failed(
                     f"Unexpected {type(exc).__name__} while converting: {exc}"
                 )
+            self.batch_table.refresh()
 
         def _conversion_failed(self, message: str):
             """Clear everything a stale result could hide in, then say so loudly."""
@@ -3539,22 +4564,65 @@ def launch_gui() -> None:
             else:
                 messagebox.showinfo("Self-test", f"All {total} checks passed.")
 
+        # -- batch replace ------------------------------------------------
+        def toggle_batch(self, show: bool | None = None):
+            """Show or hide the table to match the Batch Replace box. Hiding it
+            keeps its contents."""
+            if show is not None:
+                self.batch_var.set(show)
+            table = self.batch_table
+            shown = str(table) in self.vpanes.panes()
+            if self.batch_var.get() and not shown:
+                self.vpanes.add(table, weight=1)
+                self._show_find_options()
+                self.update_idletasks()
+                self._place_batch_sash()
+                table.refresh()
+            elif not self.batch_var.get() and shown:
+                table.commit()
+                table.close_preview()
+                self._remember_batch_sash()
+                self.vpanes.forget(table)
+                self._show_find_options()
+                self.input_pane.text.focus_set()
+
+        def _place_batch_sash(self):
+            height = self.vpanes.winfo_height()
+            if str(self.batch_table) in self.vpanes.panes() and height > 1:
+                self.vpanes.sashpos(0, round(height * (1 - self.batch_fraction)))
+
+        def _remember_batch_sash(self):
+            height = self.vpanes.winfo_height()
+            if str(self.batch_table) in self.vpanes.panes() and height > 1:
+                self.batch_fraction = 1 - self.vpanes.sashpos(0) / height
+
+        def _on_any_click(self, event):
+            if self.batch_var.get():
+                self.batch_table.on_click(event)
+
+        def _show_find_options(self):
+            """The find options show while the find bar or the table is open."""
+            if self.find_visible or self.batch_var.get():
+                self.find_options.pack(side="left")
+            else:
+                self.find_options.pack_forget()
+
         # -- find & replace (input pane only) -----------------------------
         def toggle_find(self, show: bool | None = None):
             show = (not self.find_visible) if show is None else show
             if show:
                 if not self.find_visible:
                     self.findbar.pack(fill="x", pady=(0, 4), after=self.toolbar)
-                    self.find_options.pack(side="left")
                     self.find_visible = True
+                    self._show_find_options()
                 # Ctrl+F on an already-open bar focuses the field, as editors do.
                 self.find_entry.focus_set()
                 self.find_entry.selection_range(0, "end")
                 self.update_match_count()
             elif not show and self.find_visible:
                 self.findbar.pack_forget()
-                self.find_options.pack_forget()
                 self.find_visible = False
+                self._show_find_options()
                 self.input_pane.text.tag_remove("sel", "1.0", "end")
                 self.input_pane.highlight_matches([])
                 self.output_pane.highlight_matches([])
@@ -3615,11 +4683,8 @@ def launch_gui() -> None:
             needle = self.find_var.get()
             if not needle:
                 return None
-            pat = re.escape(needle)
-            if self.word_var.get():
-                pat = r"(?<!\w)" + pat + r"(?!\w)"
             flags = 0 if self.case_var.get() else re.IGNORECASE
-            return re.compile(pat, flags)
+            return re.compile(needle_pattern(needle, self.word_var.get()), flags)
 
         def _skip_ranges(self, text: str) -> list[tuple[int, int]]:
             """(start, end) of every comment line, unless Include comments is on."""

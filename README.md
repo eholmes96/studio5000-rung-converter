@@ -2,12 +2,13 @@
 
 A Windows desktop tool that converts Rockwell Studio 5000 / Logix Designer ladder logic
 between **Neutral Text** and **ASCII** rung representations, in both directions, with live
-auto-detection, an IDE-style rung gutter, and find & replace.
+auto-detection, an IDE-style rung gutter, find & replace, and batch replace for making
+copies of a routine with different tags.
 
 Python 3.11+ / Tkinter (standard library only). No external dependencies, no network
 access, no telemetry.
 
-**Current version: 1.0.1.** The window title, **Help → About**, the exe's file properties
+**Current version: 1.1.0.** The window title, **Help → About**, the exe's file properties
 (right-click → Properties → Details) and `--version` all show it. See
 [Version history](#version-history).
 
@@ -47,7 +48,7 @@ So:
   newline gets selected along with the text and becomes an empty rung on paste-back.
 
 The buttons are labelled `Copy output (Studio-safe, 1 line)` and `Copy input (1 line)` to
-make this explicit.
+make this explicit. The [Batch Replace](#batch-replace) copy buttons give one line too.
 
 On input, newlines are treated as insignificant whitespace. Rung boundaries come only from
 tokens: a rung ends at `EOR` **or** at the next `SOR`, whichever comes first, so a missing
@@ -140,9 +141,9 @@ Above the panes are three rows:
    rungs, Clear, and the Find & Replace toggle on the right.
 2. **Find & Replace**: the Find and Replace fields, the **↔** button that swaps their text,
    Find next, Replace, Replace all and the match counter.
-3. **Options**: every checkbox. Word wrap and Sync scroll, then the four Find & Replace
-   options (Highlight all, Case-sensitive, Whole word, Include comments), which hide with
-   the Find & Replace row.
+3. **Options**: every checkbox. Batch Replace, Word wrap and Sync scroll, then the four
+   Find & Replace options (Highlight all, Case-sensitive, Whole word, Include comments),
+   which hide with the Find & Replace row unless the Batch Replace table is open.
 
 | Control | What it does |
 |---|---|
@@ -151,6 +152,7 @@ Above the panes are three rows:
 | Detection label | Reads `Neutral detected` / `ASCII detected`, `—` when empty, `Unrecognized` when neither. |
 | **⇄ Swap** | Moves the output into the input and re-converts, so you can chain conversions. |
 | **Format rungs** | Re-lays the input out as one rung per line. Runs automatically on paste and on file load. |
+| **Batch Replace** | Off by default. Opens a table under the panes that makes a copy of the routine for each row of replacement tags. See [Batch Replace](#batch-replace). |
 | **Word wrap** | **On by default.** Toggles wrapping in both panes; the gutter still numbers one entry per rung. |
 | **Sync scroll** | Locks the two panes' vertical scrolling together. |
 | **Find & Replace** | Open by default. Ctrl+F / Ctrl+H focuses the Find field; Ctrl+Shift+F does the same and puts the selected text in it; Esc hides the bar. |
@@ -259,6 +261,8 @@ Alt accelerators match the underlined letter on each button, Office-style.
 The menu bar deliberately has no Alt mnemonics of its own, so `Alt+F` reaches **Format
 rungs** rather than opening the File menu. Use the mouse for File and Help.
 
+The Batch Replace table has its own [keys](#keys-and-pasting).
+
 ### Why the input pane doesn't reformat while you type
 
 Reformatting on every keystroke would move the caret out from under you. The input pane is
@@ -273,7 +277,8 @@ conversion path. Fields: Find, Replace. Buttons: **↔** (swaps the Find and Rep
 hover over it for a reminder), Find next, Replace, Replace all, with a live match counter.
 The checkboxes are on the options row below: **Highlight all**, **Case-sensitive**,
 **Whole word** (match bounded by non-word characters; plain substring otherwise), and
-**Include comments**. They hide when the Find & Replace row is hidden.
+**Include comments**. They hide when the Find & Replace row is hidden, unless the
+[Batch Replace](#batch-replace) table is open, which uses the last three.
 
 **Include comments** (off by default). Off, Find & Replace skips the `//` comment lines
 entirely: they are not counted, highlighted, found or replaced, so renaming a tag changes
@@ -296,6 +301,155 @@ in the input pane.
   or Replace all — not on every keystroke.
 
 History lives for the session only; it is not written to disk.
+
+---
+
+## Batch Replace
+
+For when you have one routine and need a copy of it for each of several devices, with
+different tags. Tick **Batch Replace**, at the left of the options row, and a table opens
+under the two panes. Each **row** is one routine and each **Rep column** is one string that
+changes. Row 0 holds the strings as they appear in your routine; every other row holds what
+to put in their place.
+
+### Worked example
+
+Paste this routine into the input pane (the tags are made up):
+
+```
+XIC(VFD_101.Ready)XIC(DS_101)XIO(MTR_101_OL)OTE(VFD_101.Start);
+```
+
+Fill in the table. It starts with Rep1 and Rep2; Rep3 appears when you leave Rep2 with text
+in it.
+
+| Row | Neutral | ASCII | Rep1 | Rep2 | Rep3 |
+|---|---|---|---|---|---|
+| 0 | Copy | Copy | `VFD_101` | `DS_101` | `MTR_101_OL` |
+| 1 | Copy | Copy | `VFD_102` | `DS_102` | `MTR_102_OL` |
+
+Row 1's **ASCII** Copy button now puts this on the clipboard:
+
+```
+XIC VFD_102.Ready XIC DS_102 XIO MTR_102_OL OTE VFD_102.Start EOR
+```
+
+Add rows 2, 3 and so on for more drives. **Copy Output All** gives the original and every
+row's routine as one line, here:
+
+```
+XIC VFD_101.Ready XIC DS_101 XIO MTR_101_OL OTE VFD_101.Start EOR SOR XIC VFD_102.Ready XIC DS_102 XIO MTR_102_OL OTE VFD_102.Start EOR
+```
+
+### The table
+
+The table takes half the height of the panes. Drag the divider above it to resize it; the
+size is remembered while the program is open. Unticking the box hides the table and keeps
+what is in it, but the table is not saved: closing the program discards it. **Clear** and
+**Swap** change the input pane and leave the table alone. The table never edits the panes, so
+**Copy output**, **Copy input**, **Save output** and **Save .shs** still give the original.
+
+- **Row numbers** are on the left, starting with the original in row 0.
+- The first two columns are headed **Neutral** and **ASCII**: the first is the row's routine
+  in the input's format, the second in the output's. If the input is ASCII, the headings swap.
+- **Rep1, Rep2, …** are the strings that change.
+
+The headings stay put when you scroll down, and the row numbers and first two columns stay
+put when you scroll sideways. The mouse wheel scrolls the table; **Shift**+wheel scrolls
+sideways.
+
+### Copying and previewing a row
+
+Each of the two first columns has a **Copy** button and a magnifying glass.
+
+- **Copy** puts that row's whole routine on the clipboard as one line with no newlines. Like
+  every other copy here, it carries **no rung comments**. Row 0 is the original.
+- Hover over the **magnifying glass** (or click it) to see the whole routine, one rung per
+  line, with rung numbers, syntax colours and any comments. The wheel scrolls it. It closes
+  shortly after the pointer leaves both the icon and the popup.
+
+Both are greyed out when the input has no valid conversion, and on a row (other than 0) with
+every Rep cell blank.
+
+### Copy Input All and Copy Output All
+
+The two buttons above the table join every routine into **one Studio-safe line**, in row
+order: row 0 (the original), then each row with anything in it. Completely blank rows are
+left out. **Copy Input All** takes the first column, in the input's format; **Copy Output
+All** takes the second, in the output's format. Pasted into Studio, the line adds all of the
+rungs one after another.
+
+In ASCII, the first rung of each routine after the first starts with `SOR`, like any other
+rung after rung 0.
+
+### When Copy refuses
+
+A row is **not copied**, and the clipboard is left as it was, if its replaced text:
+
+- does not convert,
+- reads as a different format from the original, or
+- has a different number of rungs from the original.
+
+The status line says why, and so does the preview. **Copy Input All** and **Copy Output
+All** are all or nothing: if any row with something in it would be refused, nothing is
+copied, and the status line names the rows, grouped by reason. They also copy nothing if the
+joined line would not read back with the same number of rungs.
+
+After a successful copy, read the status line. After **Check:** it lists blank cells that
+kept the original, row 0 strings that were not found or replace nothing, values ignored
+because row 0 is blank, and any new conversion warning.
+
+### Colours
+
+| Cell | Colour | Meaning |
+|---|---|---|
+| Row 0 | light green | The string is in the input and will be replaced. |
+| Row 0 | yellow | It is not in the input, or replaces nothing: it repeats an earlier column, or another column's match covers it. Also a blank row 0 with values under it. |
+| Rows 1 and up | yellow | Blank, although row 0 has a string in that column and the row is in use. That routine **keeps the original string**. |
+| Any | white | Nothing to report. A completely blank row is never yellow. |
+
+Rest the pointer on a yellow cell to see the reason.
+
+### How matching works
+
+The table follows the **Case-sensitive**, **Whole word** and **Include comments** boxes, which
+stay on screen while the table is open (**Highlight all** does not affect it).
+
+- With **Case-sensitive** and **Whole word** both off, the default, case is ignored and a
+  string is found inside longer names: `Motor_1` also matches in `Motor_10`. Tick **Whole
+  word** to stop that: `Motor_1` then matches in `Motor_1.Run`, but not in `Motor_10` or
+  `Motor_1_Fault`, since digits and `_` count as part of a word.
+- **All columns are replaced in one pass**, so a replacement is never replaced again. You can
+  swap two tags by putting `A`, `B` in row 0 and `B`, `A` below. Where two row 0 strings
+  start at the same place, the longer one wins (`VFD_101` over `VFD_10`).
+- Spaces at either end of a cell are ignored. The value is inserted exactly as typed.
+- **Include comments** off, comment lines are not searched or changed. On, they are, which
+  shows in the preview only, since copies carry no comments. A string found only in a comment
+  then shows green.
+
+### Adding and deleting rows and columns
+
+There is always one blank row and one blank Rep column at the end. When you **leave** a cell
+and the last row or column has text in it, another blank one is added. Clearing cells does
+not remove rows or columns.
+
+**Right-click** a Rep cell for **Delete row N** and **Delete column RepK**, or a Neutral or
+ASCII cell for **Delete row N**. Row 0 cannot be deleted. Later rows and columns are
+renumbered, and the table never goes below rows 0 and 1 and columns Rep1 and Rep2. There is
+no undo.
+
+### Keys and pasting
+
+| Key | In a Rep cell |
+|---|---|
+| `Tab` / `Shift+Tab` | Next / previous cell, wrapping onto the next or previous row |
+| `Enter` / `Down` | The cell below |
+| `Up` | The cell above |
+
+Pasting a single value works as in any text field; spaces around it and line breaks after it
+are removed. Pasting a **block of cells copied from a spreadsheet** fills cells to the right
+and down from the one you are in, adding rows and columns as needed. Blank cells in the block,
+the first one included, overwrite what was there.
 
 ---
 
@@ -691,7 +845,7 @@ are written only when the converter has no console, as with the exe. Run with
 
 ## What the self-test covers
 
-`python converter.py --selftest` runs 58 conversion checks plus format detection,
+`python converter.py --selftest` runs 77 conversion checks plus format detection,
 newline-free output, and AOI passthrough:
 
 - Both directions against the canonical paired fixture (a real safety routine, with the
@@ -732,6 +886,10 @@ newline-free output, and AOI passthrough:
   operand-count warning, and a registered AOI raises none.
 - Zero-operand instructions (`NOP()AFI()TND();`).
 - RM014's leading-comma branch form.
+- **Batch Replace matching**: swapping two names in one pass, the longest string winning,
+  Case-sensitive, Whole word, comment lines skipped or included, replacement text taken
+  literally, the reason behind each row 0 colour, and the replaced text converting in both
+  directions.
 - Detection, including keyword-shaped tags inside operands (`XIC(SOR)OTE(BND);` is
   correctly read as Neutral, not ASCII).
 - **Rung comments and `.shs` files**: a scrap file laid out as Studio writes one (text-mode
@@ -764,6 +922,15 @@ Any round-trip mismatch is reported as a failure with a character-level diff.
 Versions follow MAJOR.MINOR.PATCH: PATCH for fixes, MINOR for new features, MAJOR for
 changes that alter what existing input converts to. Each version is tagged in git as
 `v<version>`.
+
+### 1.1.0 — 2026-12-23
+
+- **Batch Replace**: a table under the panes that makes copies of a routine with different
+  tags. Each row is a routine and each Rep column a string that changes, with a Copy button
+  and a hover preview for every row in both formats.
+- **Copy Input All** and **Copy Output All** join every routine in the table into one
+  Studio-safe line.
+- A block of cells copied from a spreadsheet can be pasted into the table.
 
 ### 1.0.1 — 2026-12-23
 

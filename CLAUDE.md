@@ -79,7 +79,12 @@ Everything is in `converter.py`, layered top to bottom:
 7. **Syntax highlighting reuses the parsers**: `highlight_spans()` calls the same `_parse_*`
    functions and maps their spans to Tk line/column positions. Colouring always matches how the
    text will actually be converted — that is how an unregistered AOI can be shown in red.
-8. **GUI**: `launch_gui()` defines `ProxyText`, `RungPane` and `App` *inside* the function.
+8. **Batch Replace engine** (module level, no Tk, just above the `.shs` code):
+   `needle_pattern` (also used by `App._pattern`, so Find & Replace and the table match alike),
+   `batch_replace` (one alternation regex, longest find first, so a value is never replaced
+   again) and `batch_status` (the `BATCH_*` value behind each row 0 colour).
+9. **GUI**: `launch_gui()` defines `ProxyText`, `RungPane`, `HoverHint`, `TextCell`,
+   `BatchTable` and `App` *inside* the function.
    `test_gui.py` depends on that: it patches `tk.Tk.mainloop`, finds the `App` among the root
    window's children, and calls its methods directly.
 
@@ -101,6 +106,28 @@ Flows in `App` that are easy to break:
   Include comments off, `_matches` and `_skip_ranges` keep counting, highlighting, Find next,
   Replace and Replace all out of comment lines.
 - Swap moves the output's *display* lines, not `current_output`, so the comments come along.
+- Batch Replace: `App.vpanes` (vertical) holds `App.panes` and, while `batch_var` is on,
+  `batch_table`; `toggle_batch` adds and forgets it, so its cells survive hiding. `vpanes` has a
+  fixed requested height so its children can't squeeze the status bar. `find_options` shows
+  while the find bar *or* the table is open (`_show_find_options`).
+- `BatchTable` never stores results. `compute_rows` converts from the live input and cells on
+  each copy or preview; keep it that way, so a stale routine can't be copied. A row is refused
+  if it fails to convert or changes format or rung count. `copy_all` is all or nothing, adds
+  `SOR ` to each later routine in ASCII, and re-converts the joined line before copying, with
+  a spare empty rung for `convert()` to drop so a routine ending in one isn't miscounted.
+- Rows and columns are added only by `ensure_blank`, when a cell is *left* (focus out, the
+  movement keys, or a click anywhere via `bind_all`), never while typing. `_popup` calls
+  `on_click` itself because it returns `"break"`. Deleting goes through `_load`, which rewrites
+  the values and trims widgets from the end; `_loading` stops focus-out committing mid-way.
+- The table is four canvases (corner, headings, fixed columns, cells) with fixed row heights
+  and column widths, scrolled together by `_yview`/`_xview`. `refresh` (debounced 200 ms)
+  does nothing while the table is hidden.
+- The preview popup reuses `RungPane` and `highlight_spans`, is placed within `work_area`, and
+  must not take focus. It is closed on hide, row delete, minimise and when its content changes.
+  Its height is computed from the line widths (`wrapped_rows`), not read from the widget,
+  which has no width until shown and takes seconds to count pixels on a long routine.
+- `batch_tests` in `test_gui.py` drives the table with synthetic Tk events. When driving it,
+  `cell_menu`/`row_menu` return the menu without posting it; don't call `_popup`, which blocks.
 - `load_path` and `save_shs_to` are the dialog-free halves of Load and Save .shs; the GUI tests
   call them directly. `load_path` reads the file and hands the bytes to `load_data`, which
   drops share.
@@ -214,9 +241,9 @@ Flows in `App` that are easy to break:
   disagree, document it in README's Sources section.
 - Layout they chose (2026-12-23): three rows above the panes. Row 1 `self.toolbar` (buttons
   only), row 2 `self.findbar` (fields, the ↔ swap-fields button right after Replace, Find
-  next/Replace/Replace all, counter), row 3 `self.optionsbar` (every checkbox: Word wrap, Sync
-  scroll, then `self.find_options` holding the four find checkboxes, which `toggle_find` packs
-  and forgets with the find bar). ↔ rather than ⇄ because Segoe UI draws ⇄ like `=` at button
+  next/Replace/Replace all, counter), row 3 `self.optionsbar` (every checkbox: Batch Replace,
+  Word wrap, Sync scroll, then `self.find_options` holding the four find checkboxes, which hide
+  with the find bar unless the Batch Replace table is open). ↔ rather than ⇄ because Segoe UI draws ⇄ like `=` at button
   size. Its hover text comes from `HoverHint`.
 - UI defaults they chose: Find & Replace open; Highlight all, Word wrap and Sync scroll on;
   Include comments off (to the right of Whole word); comments dark green above their rung. Alt
@@ -228,6 +255,10 @@ Flows in `App` that are easy to break:
   at word ends, Ctrl+Left at word starts. Ctrl+Up/Down (±Shift) jump between rungs (numbered
   lines; comment lines skipped). Ctrl+Shift+F is Ctrl+F plus the focused pane's one-line
   selection in the Find field.
+- Batch Replace choices they made: that name; off by default; table below the panes at half
+  height; button labels `Copy Input All` / `Copy Output All`; a blank cell keeps the original
+  and is marked yellow; matching follows the checkboxes; a new row or column appears when a
+  filled last one is left.
 - Update README whenever behaviour changes.
 
 ## Windows pitfalls
@@ -270,8 +301,8 @@ Flows in `App` that are easy to break:
 
 ## Versions
 
-- Current version: **1.0.1** (2026-12-23). 1.0.0 was the first numbered one, the same day. Semantic versioning: PATCH
-  for fixes, MINOR for features, MAJOR when existing input would convert differently.
+- Current version: **1.1.0** (2026-12-23). 1.0.0 was the first numbered one, the same day.
+  Semantic versioning: PATCH for fixes, MINOR for features, MAJOR when existing input would convert differently.
 - The number lives in `__version__` (top of `converter.py`) and twice in `version_info.txt`
   (`filevers`/`prodvers` tuples and the `FileVersion`/`ProductVersion` strings). `test_gui.py`
   fails if they disagree. It shows in the window title, Help → About, `--version`, the
@@ -312,6 +343,9 @@ Ideas, not started:
   (Ctrl+C on it in Explorer). The user hasn't tried that yet.
 
 Not yet checked against a live Studio session:
+- Batch Replace, in detail: the user tried it on 2026-12-23 and said it works, but not which
+  copies they pasted into Studio. Ask before relying on the joined `Copy Input All` /
+  `Copy Output All` lines being confirmed there.
 - Comments with non-ASCII characters, whose bytes can contain `0x0A`, through a `.shs`.
 - Omitting `SOR` on rung 0.
 - Leaving space-free expressions unquoted.
