@@ -24,6 +24,7 @@ python converter.py                  # launch the GUI
 python converter.py --selftest       # parser/emitter suite, exit 0 = pass
 python test_gui.py                   # GUI suite, exit 0 = pass
 python converter.py --crash-test     # crash on purpose; the next start shows the report
+python converter.py --version        # print the version number
 ```
 
 - `test_gui.py` builds the real app and drives it — a window flashes for a few seconds. It needs
@@ -37,7 +38,7 @@ python converter.py --crash-test     # crash on purpose; the next start shows th
 Build, from the project folder:
 
 ```bash
-python -m PyInstaller --noconfirm --noupx --onefile --windowed --name Studio5000RungConverter converter.py
+python -m PyInstaller --noconfirm --noupx --onefile --windowed --name Studio5000RungConverter --version-file version_info.txt converter.py
 dist/Studio5000RungConverter.exe --selftest
 ```
 
@@ -56,7 +57,8 @@ the rebuild and the user ran a stale exe for weeks without a finished feature.
 Everything is in `converter.py`, layered top to bottom:
 
 1. **Config tables** (top of file, meant to be edited): `KNOWN_INSTRUCTIONS` (199 mnemonics
-   extracted from the 1756-RM014D-EN-P neutral-text table, pp. 210–221), `V36_MNEMONIC_UPDATES`
+   extracted from the 1756-RM014D-EN-P neutral-text table, pp. 210–221; RM014E pp. 211–222 has the
+   same 199), `V36_MNEMONIC_UPDATES`
    (16 renames), `AOI_INSTRUCTIONS` (ships empty — see below), `EXPRESSION_OPERAND_INDEX`,
    `DEFAULT_SYNTAX_COLORS`, `WORD_DELIMITERS`, `MAX_BRANCH_DEPTH`. `INSTRUCTION_SET` is the union.
 2. **Rung model**: a rung is a list of `Instruction(mnemonic, operands)`, `Branch(legs)` or `Raw`.
@@ -170,8 +172,8 @@ Flows in `App` that are easy to break:
 - **Expression quoting** — Studio's ASCII copy wraps a `CPT`/`CMP`/`FAL`/`FSC` expression in
   double quotes. The user confirmed this from real Studio output; no manual documents it.
 - **v36 renamed 16 mnemonics** (`MOV`→`MOVE`, `GRT`→`GT`, `EQU`→`EQ`, …). The authority is the
-  Studio 5000 online help, *Instruction Set → Updated instruction mnemonics*. The 1756-RM014D PDF
-  (Sept 2025) still lists only the legacy names. Greater-than is `GT`, not `GR`.
+  Studio 5000 online help, *Instruction Set → Updated instruction mnemonics*. The import/export
+  manual still lists only the legacy names, in both 1756-RM014D (Sept 2025) and RM014E (Nov 2026). Greater-than is `GT`, not `GR`.
 - RM014's branch examples use `[,A B]` — that leading comma is an empty first leg, not required
   syntax. Real Studio output writes `[leg,leg]`. Both parse.
 - **Studio's Ctrl+C carries no rung comments.** Checked 2026-10-29: the clipboard held only
@@ -250,13 +252,29 @@ Flows in `App` that are easy to break:
 
 ## Git and publishing
 
-- Tracked: the code, both test files, `README.md`, this file and `.gitignore`. Ignored: `dist/`,
+- Tracked: the code, both test files, `version_info.txt`, `README.md`, this file and `.gitignore`. Ignored: `dist/`,
   `build/`, `__pycache__/`, the generated `.spec` and `*.lnk`.
 - Commits use the repo-local identity `eholmes96` with the GitHub noreply address, never a
   personal email. Check with `git config --local user.email` before committing.
 - The exe is never committed. Ship it as a GitHub Release asset.
 - Before every commit, grep the diff for plant tag names, AOI names, and anything naming the
   user's employer or a local folder path.
+- `version_info.txt` holds the exe's Windows file properties. It has no CompanyName or
+  copyright on purpose (no employer name in the repo).
+
+## Versions
+
+- Current version: **1.0.0** (2026-12-23, the first numbered one). Semantic versioning: PATCH
+  for fixes, MINOR for features, MAJOR when existing input would convert differently.
+- The number lives in `__version__` (top of `converter.py`) and twice in `version_info.txt`
+  (`filevers`/`prodvers` tuples and the `FileVersion`/`ProductVersion` strings). `test_gui.py`
+  fails if they disagree. It shows in the window title, Help → About, `--version`, the
+  self-test header, each `errors.log` entry and the exe's Properties → Details.
+- To release: bump all three places, add an entry under README's *Version history*, run both
+  suites, rebuild the exe and run its `--selftest`, commit, then tag `v<version>` and push the
+  commit and the tag. Bump only when the user asks for a new version.
+- Crash logs carry no version line on purpose: `collect_crash_reports` treats an empty log as
+  "no crash", so a header would turn every killed run into a false crash report.
 
 ## Open backlog
 

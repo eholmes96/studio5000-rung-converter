@@ -7,6 +7,7 @@ Single-file Tkinter app.  No external dependencies, no network access, no teleme
     python converter.py              # launch the GUI
     python converter.py --selftest   # run the round-trip self-test, exit 0/1
     python converter.py --crash-test # crash on purpose; the next start shows a crash report
+    python converter.py --version    # print the version number
 
 Formats
 -------
@@ -17,10 +18,10 @@ Both formats are emitted as ONE line with no newline characters, because Studio
 treats every newline in pasted ASCII as a rung break.
 
 Grounded in:
-  * Logix 5000 Controllers Import/Export Reference Manual, 1756-RM014D-EN-P (Sept 2025),
-    Chapter 9 "Define a ladder logic routine" -- branch examples and the
-    "Neutral text for ladder instructions" table (pp. 210-221).
-  * Control-character escape table, 1756-RM014D-EN-P p. 40.
+  * Logix 5000 Controllers Import/Export Reference Manual, 1756-RM014E-EN-P (Nov 2026),
+    Chapter 9 "Define a ladder logic routine" -- branch examples (p. 211) and the
+    "Neutral text for ladder instructions" table (pp. 211-222).
+  * Control-character escape table, 1756-RM014E-EN-P p. 41.
 """
 
 from __future__ import annotations
@@ -34,13 +35,19 @@ import sys
 from dataclasses import dataclass, field
 
 APP_TITLE = "Studio 5000 Neutral <-> ASCII Rung Converter"
+# Semantic versioning. When it changes, change version_info.txt (the exe's file
+# properties) to match -- test_gui.py checks the two agree -- then tag the commit
+# v<version>.
+__version__ = "1.0.0"
 
 # ---------------------------------------------------------------------------
 # USER-EDITABLE INSTRUCTION SET
 # ---------------------------------------------------------------------------
 # Seeded from the "Neutral text for ladder instructions" table in the Logix 5000
 # Controllers Import/Export Reference Manual, publication 1756-RM014D-EN-P
-# (September 2025), pages 210-221.  That table is the authoritative list of relay
+# (September 2025), pages 210-221, and checked against its successor
+# 1756-RM014E-EN-P (November 2026), pages 211-222, which lists the same 199
+# mnemonics.  That table is the authoritative list of relay
 # ladder instructions and their neutral-text formats; it spans the general
 # instructions (1756-RM003 / 1756-RM018), the process & drives instructions
 # (1756-RM006), the safety instructions, and the motion instructions
@@ -96,7 +103,8 @@ AOI_INSTRUCTIONS: list[str] = [
 # "Updated instruction mnemonics" (v37 docset), which tabulates
 # "Mnemonic in versions v35 and earlier" against "Mnemonic in versions v36 and later".
 #
-# Note: the 1756-RM014D import/export manual (Sept 2025) still lists only the
+# Note: the import/export manual (1756-RM014D, Sept 2025, and 1756-RM014E, Nov
+# 2026) still lists only the
 # legacy spellings in its neutral-text table, so KNOWN_INSTRUCTIONS above -- which
 # is extracted from that table -- does not include these. See the README.
 V36_MNEMONIC_UPDATES = {
@@ -130,7 +138,7 @@ INSTRUCTION_SET = (set(KNOWN_INSTRUCTIONS)
 #
 # The value below is the number of ordinary operands that come BEFORE the
 # expression, taken from the "Neutral text for ladder instructions" table in
-# 1756-RM014D-EN-P pp. 210-221:
+# 1756-RM014E-EN-P pp. 211-222:
 #
 #     CMP(expression)                                        -> 0
 #     CPT(destination,expression)                            -> 1
@@ -562,8 +570,9 @@ class Raw:
 def _scan_string_literal(text: str, i: int) -> tuple[str, int]:
     """Scan a Logix single-quoted string starting at text[i] == "'".
 
-    Inside a string, '$' escapes the next character (1756-RM014D-EN-P p. 40:
-    $$ = literal $, $' = quote, $Q, $L, $N, $P, $R, $T, and $xxxx hex).
+    Inside a string, '$' escapes the next character: $$ = literal $, $' = quote,
+    $Q, $L, $N, $P, $R, $T, and $xxxx hex. 1756-RM014E-EN-P p. 41 gives this
+    table for descriptions; the scanner applies it to string operands as well.
     Returns the literal including both quotes, and the index just past it.
     """
     out = [text[i]]
@@ -1680,7 +1689,7 @@ def selftest(verbose: bool = True) -> tuple[int, int, list[str]]:
     checks.append(("Zero-operand instructions", neutral_to_ascii("NOP()AFI()TND();"), "NOP AFI TND EOR"))
 
     # 10. RM014's own branch form, which uses a leading comma (empty first leg).
-    #     1756-RM014D-EN-P p.210: N: XIC(conveyor_a)[,XIC(input_1) XIO(input_2) ]OTE(light_1);
+    #     1756-RM014E-EN-P p.211: N: XIC(conveyor_a)[,XIC(input_1) XIO(input_2) ]OTE(light_1);
     rm014 = "XIC(conveyor_a)[,XIC(input_1) XIO(input_2) ]OTE(light_1);"
     checks.append((
         "RM014 leading-comma branch (empty first leg)",
@@ -2030,7 +2039,7 @@ def selftest(verbose: bool = True) -> tuple[int, int, list[str]]:
     passed = total - len(failures)
 
     if verbose:
-        print(f"{APP_TITLE}\nSelf-test\n" + "-" * 60)
+        print(f"{APP_TITLE} {__version__}\nSelf-test\n" + "-" * 60)
         for label, got, want in checks:
             print(f"  [{'PASS' if got == want else 'FAIL'}] {label}")
         print("-" * 60)
@@ -2042,7 +2051,7 @@ def selftest(verbose: bool = True) -> tuple[int, int, list[str]]:
             print(f"All checks passed ({len(checks)} conversions + detection + "
                   f"newline-free + AOI passthrough).")
         print(f"Known instruction set: {len(INSTRUCTION_SET)} mnemonics "
-              f"= {len(KNOWN_INSTRUCTIONS)} from 1756-RM014D-EN-P pp. 210-221 "
+              f"= {len(KNOWN_INSTRUCTIONS)} from 1756-RM014E-EN-P pp. 211-222 "
               f"+ {len(V36_MNEMONIC_UPDATES)} renamed in Logix v36 "
               f"+ {len(AOI_INSTRUCTIONS)} user AOI(s).")
 
@@ -2213,7 +2222,8 @@ def log_error(details: str) -> str | None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         mode = "w" if os.path.exists(path) and os.path.getsize(path) > ERROR_LOG_MAX else "a"
         with open(path, mode, encoding="utf-8") as fh:
-            fh.write(f"===== {time.strftime('%Y-%m-%d %H:%M:%S')}\n{details}\n")
+            fh.write(f"===== {time.strftime('%Y-%m-%d %H:%M:%S')}  version {__version__}\n"
+                     f"{details}\n")
     except OSError:
         return None
     return path
@@ -3448,19 +3458,21 @@ def launch_gui() -> None:
             win.geometry(f"+{root.winfo_rootx() + 90}+{root.winfo_rooty() + 90}")
             return win
 
-        def show_about(self):
-            messagebox.showinfo(
-                APP_TITLE,
-                f"{APP_TITLE}\n\n"
+        def about_text(self) -> str:
+            return (
+                f"{APP_TITLE}\nVersion {__version__}\n\n"
                 "Converts Rockwell Studio 5000 ladder rungs between Neutral text and "
                 "ASCII, in both directions.\n\n"
                 "Copy and Save always emit a single line with no newlines, because "
                 "Studio turns every newline in pasted ASCII into a rung break.\n\n"
                 f"Known instruction set: {len(INSTRUCTION_SET)} mnemonics — "
-                f"{len(KNOWN_INSTRUCTIONS)} from 1756-RM014D-EN-P pp. 210-221, plus the "
+                f"{len(KNOWN_INSTRUCTIONS)} from 1756-RM014E-EN-P pp. 211-222, plus the "
                 f"{len(V36_MNEMONIC_UPDATES)} renamed in Logix Designer v36"
                 + (f", plus {len(AOI_INSTRUCTIONS)} user AOI(s)." if AOI_INSTRUCTIONS else ".")
             )
+
+        def show_about(self):
+            messagebox.showinfo(APP_TITLE, self.about_text())
 
         def run_selftest(self):
             passed, total, failures = selftest(verbose=False)
@@ -3691,7 +3703,7 @@ def launch_gui() -> None:
             self.update_match_count()
 
     root = tk.Tk()
-    root.title(APP_TITLE)
+    root.title(f"{APP_TITLE} {__version__}")
     root.geometry("1400x780")
     try:
         ttk.Style().theme_use("vista")
@@ -3739,6 +3751,10 @@ def main(argv: list[str]) -> int:
         start_crash_log()
         ctypes.pythonapi.Py_FatalError(b"--crash-test: a deliberate crash to check "
                                        b"crash reports")
+    if "--version" in argv:
+        _ensure_console()
+        print(f"{APP_TITLE} {__version__}")
+        return 0
     if "--help" in argv or "-h" in argv:
         _ensure_console()
         print(__doc__)

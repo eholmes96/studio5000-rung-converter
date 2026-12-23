@@ -566,6 +566,33 @@ def run_tests(root):
           and str(root.tk.call("focus", "-lastfor", root)) == str(app.find_entry))
     app.find_var.set("")
 
+    # ---------------------------------------------------------------- version
+    section("Version number")
+    import re as re_
+    version = converter.__version__
+    check("version is MAJOR.MINOR.PATCH",
+          re_.fullmatch(r"\d+\.\d+\.\d+", version) is not None, version)
+    check("window title shows the version", root.title().endswith(" " + version),
+          root.title())
+    about = app.about_text()
+    check("About shows the version", f"Version {version}" in about, about[:80])
+    check("About cites RM014E pp. 211-222, not RM014D",
+          "1756-RM014E-EN-P pp. 211-222" in about and "RM014D" not in about, about)
+    info_path = os.path.join(os.path.dirname(os.path.abspath(converter.__file__)),
+                             "version_info.txt")
+    info = open(info_path, encoding="utf-8").read()
+    numbers = tuple(int(n) for n in version.split(".")) + (0,)
+    check("version_info.txt FileVersion matches",
+          f"StringStruct('FileVersion', '{version}')" in info)
+    check("version_info.txt ProductVersion matches",
+          f"StringStruct('ProductVersion', '{version}')" in info)
+    check("version_info.txt filevers and prodvers match",
+          f"filevers={numbers}" in info and f"prodvers={numbers}" in info, numbers)
+    source = open(converter.__file__, encoding="utf-8").read()
+    stale = [line.strip() for line in source.splitlines()
+             if "RM014D" in line and ("print(" in line or "f\"" in line)]
+    check("no printed or displayed text cites RM014D", not stale, stale)
+
     # ----------------------------------------------------------- accelerators
     section("Alt accelerators")
     import tkinter.ttk as ttk_
