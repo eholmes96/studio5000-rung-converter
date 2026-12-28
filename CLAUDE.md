@@ -108,8 +108,7 @@ Flows in `App` that are easy to break:
 - Swap moves the output's *display* lines, not `current_output`, so the comments come along.
 - Batch Replace: `App.vpanes` (vertical) holds `App.panes` and, while `batch_var` is on,
   `batch_table`; `toggle_batch` adds and forgets it, so its cells survive hiding. `vpanes` has a
-  fixed requested height so its children can't squeeze the status bar. `find_options` shows
-  while the find bar *or* the table is open (`_show_find_options`).
+  fixed requested height so its children can't squeeze the status bar.
 - `BatchTable` never stores results. `compute_rows` converts from the live input and cells on
   each copy or preview; keep it that way, so a stale routine can't be copied. A row is refused
   if it fails to convert or changes format or rung count. `copy_all` is all or nothing, adds
@@ -242,10 +241,11 @@ Flows in `App` that are easy to break:
 - Layout they chose (2026-12-23): three rows above the panes. Row 1 `self.toolbar` (buttons
   only), row 2 `self.findbar` (fields, the ↔ swap-fields button right after Replace, Find
   next/Replace/Replace all, counter), row 3 `self.optionsbar` (every checkbox: Batch Replace,
-  Word wrap, Sync scroll, then `self.find_options` holding the four find checkboxes, which hide
-  with the find bar unless the Batch Replace table is open). ↔ rather than ⇄ because Segoe UI draws ⇄ like `=` at button
+  Word wrap, Sync scroll, then `self.find_options` holding the four find checkboxes).
+  The find bar is permanent (2026-12-28): no toggle button, no ✕, and Esc in its fields only
+  goes back to the input pane. ↔ rather than ⇄ because Segoe UI draws ⇄ like `=` at button
   size. Its hover text comes from `HoverHint`.
-- UI defaults they chose: Find & Replace open; Highlight all, Word wrap and Sync scroll on;
+- UI defaults they chose: Highlight all, Word wrap and Sync scroll on;
   Include comments off (to the right of Whole word); comments dark green above their rung. Alt
   shortcuts have an underlined letter: **C**opy output, Copy inpu**t**, **S**wap, **F**ormat
   rungs, **W**ord wrap, Fin**d** next, **R**eplace, Replace **a**ll. The menu bar deliberately has
@@ -301,7 +301,7 @@ Flows in `App` that are easy to break:
 
 ## Versions
 
-- Current version: **1.1.0** (2026-12-23). 1.0.0 was the first numbered one, the same day.
+- Current version: **1.1.1** (2026-12-28). 1.0.0 was the first numbered one (2026-12-23).
   Semantic versioning: PATCH for fixes, MINOR for features, MAJOR when existing input would convert differently.
 - The number lives in `__version__` (top of `converter.py`) and twice in `version_info.txt`
   (`filevers`/`prodvers` tuples and the `FileVersion`/`ProductVersion` strings). `test_gui.py`

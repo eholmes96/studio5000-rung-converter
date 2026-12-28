@@ -134,7 +134,6 @@ def run_tests(root):
     section("Find and replace (input pane only)")
     app.set_input_text(converter.CANON_NEUTRAL)
     app.do_convert(reformat=True)
-    app.toggle_find(True)
     app.find_var.set("QuickStopOK")
     app.update_match_count()
     root.update()
@@ -285,11 +284,10 @@ def run_tests(root):
           len(app.output_pane.text.tag_ranges(converter.TAG_FIND_ALL)) // 2 == 3,
           len(app.output_pane.text.tag_ranges(converter.TAG_FIND_ALL)) // 2)
 
-    check("hiding the find bar clears both panes",
-          (app.toggle_find(False),
+    check("emptying the Find field clears both panes",
+          (app.find_var.set(""),
            len(app.input_pane.text.tag_ranges(converter.TAG_FIND_ALL))
            + len(app.output_pane.text.tag_ranges(converter.TAG_FIND_ALL)))[1] == 0)
-    app.toggle_find(True)
 
     # ------------------------------------------------------- double-click
     section("Double-click selects one token, not the whole rung")
@@ -557,13 +555,12 @@ def run_tests(root):
           app.find_var.get() == "ResetLock", app.find_var.get())
 
     pane.text.tag_remove("sel", "1.0", "end")
-    app.toggle_find(False)
     pane.text.focus_force()
     root.update()
     pane.text.event_generate("<Control-Shift-F>")
     root.update()
     check("with nothing selected it acts like Ctrl+F",
-          app.find_visible and app.find_var.get() == "ResetLock"
+          app.find_var.get() == "ResetLock"
           and str(root.tk.call("focus", "-lastfor", root)) == str(app.find_entry))
     app.find_var.set("")
 
@@ -607,7 +604,6 @@ def run_tests(root):
                 found.extend(boxes_in(w))
         return found
 
-    app.toggle_find(True)
     root.update()
     rows = [w for w in app.pack_slaves() if w in (app.toolbar, app.findbar, app.optionsbar)]
     check("rows are packed toolbar, find bar, options", rows ==
@@ -625,20 +621,45 @@ def run_tests(root):
           and app.optionsbar.winfo_y() > app.findbar.winfo_y() > app.toolbar.winfo_y(),
           (app.toolbar.winfo_y(), app.findbar.winfo_y(), app.optionsbar.winfo_y()))
 
-    app.toggle_find(False)
+    # Find & Replace stays up: no button hides it, and neither does Esc.
+    def button_texts(frame):
+        return [str(w.cget("text")) for w in frame.pack_slaves()
+                if isinstance(w, ttk_rows.Button)]
+
+    check("no Find & Replace button on the toolbar",
+          "Find & Replace" not in button_texts(app.toolbar), button_texts(app.toolbar))
+    check("no close button on the find bar",
+          button_texts(app.findbar) == ["↔", "Find next", "Replace", "Replace all"],
+          button_texts(app.findbar))
+    app.set_input_text(converter.CANON_NEUTRAL)
+    app.do_convert(reformat=True)
+    app.find_var.set("QuickStopOK")
     root.update()
-    check("hiding Find & Replace hides its four options",
-          not app.find_options.winfo_ismapped() and not app.findbar.winfo_ismapped())
-    check("... but Batch Replace, Word wrap and Sync scroll stay",
-          app.optionsbar.winfo_ismapped()
-          and boxes_in(app.optionsbar) == ["Batch Replace", "Word wrap", "Sync scroll"],
-          boxes_in(app.optionsbar))
-    app.toggle_find(True)
+    for name, combo in (("Find", app.find_combo), ("Replace", app.repl_combo)):
+        combo.focus_force()
+        root.update()
+        combo.event_generate("<Escape>")
+        root.update()
+        check(f"Esc in the {name} field goes back to the input pane",
+              str(root.tk.call("focus", "-lastfor", root)) == str(app.input_pane.text))
+    app.output_pane.text.focus_force()
     root.update()
-    rows = [w for w in app.pack_slaves() if w in (app.toolbar, app.findbar, app.optionsbar)]
-    check("showing it again restores the row order",
-          rows == [app.toolbar, app.findbar, app.optionsbar]
-          and boxes_in(app.optionsbar) == want, (rows, boxes_in(app.optionsbar)))
+    app.output_pane.text.event_generate("<Escape>")
+    root.update()
+    check("Esc anywhere else leaves the focus alone",
+          str(root.tk.call("focus", "-lastfor", root)) == str(app.output_pane.text))
+    check("Esc leaves the bar, its options, its text and the highlights",
+          app.findbar.winfo_ismapped() and app.find_options.winfo_ismapped()
+          and app.find_var.get() == "QuickStopOK"
+          and len(app.input_pane.text.tag_ranges(converter.TAG_FIND_ALL)) > 0)
+    app.input_pane.text.focus_force()
+    root.update()
+    app.input_pane.text.event_generate("<Control-f>")
+    root.update()
+    check("Ctrl+F goes to the Find field and selects its text",
+          str(root.tk.call("focus", "-lastfor", root)) == str(app.find_entry)
+          and app.find_entry.selection_present())
+    app.find_var.set("")
 
     # ------------------------------------------------------- swap find/replace
     section("↔ swaps the Find and Replace text")
@@ -976,7 +997,6 @@ def run_tests(root):
               and boxes.index("Include comments") == boxes.index("Whole word") + 1, boxes)
         check("Include comments off by default", app.comments_var.get() is False)
 
-        app.toggle_find(True)
         app.case_var.set(False); app.word_var.set(False)
         app.find_var.set("gate")
         app.update_match_count()
@@ -1040,7 +1060,6 @@ def run_tests(root):
         app.save_shs_to(out)
         check("a .shs saved from the ASCII side is byte for byte",
               open(out, "rb").read() == converter.SHS_FIXTURE)
-        app.toggle_find(True)
         app.find_var.set("")
 
         drag_and_drop_tests(root, app, tmp)
@@ -1107,7 +1126,6 @@ def batch_tests(root, app):
         app.comments_var.set(False)
         table._load([])
         app.toggle_batch(False)
-        app.toggle_find(True)
         app.find_var.set("")
         root.clipboard_clear()
         if saved is not None:
@@ -1181,22 +1199,12 @@ def batch_layout_tests(root, app, table):
     check("the panes have the whole height while it is off",
           abs(full - app.vpanes.winfo_height()) <= 2, (full, app.vpanes.winfo_height()))
 
-    app.toggle_find(False)
-    root.update()
-    check("find options hidden with the find bar and the table closed",
-          not app.find_options.winfo_ismapped())
     box.invoke()
     settle(root, 0.3)
     check("ticking the box shows the table",
           app.batch_var.get() is True and table.winfo_ismapped() == 1)
-    check("find options show while the table is open", app.find_options.winfo_ismapped() == 1)
-    app.toggle_find(True)
-    app.toggle_find(False)
-    root.update()
-    check("closing the find bar leaves the options while the table is open",
-          app.find_options.winfo_ismapped() == 1)
-    app.toggle_find(True)
-    root.update()
+    check("the find bar and its options stay while the table is open",
+          app.find_options.winfo_ismapped() == 1 and app.findbar.winfo_ismapped() == 1)
 
     total = app.vpanes.winfo_height()
     check("the table is below the panes",
@@ -1275,10 +1283,9 @@ def batch_layout_tests(root, app, table):
           (shade(root, table.cell(0, 0)), [w.cget("text") for w in table.side_headings]))
     batch_input(root, app, NEUTRAL_2)
     box.invoke()
-    app.toggle_find(False)
     root.update()
-    check("options hide again once both are closed", not app.find_options.winfo_ismapped())
-    app.toggle_find(True)
+    check("and stay once it is closed",
+          app.find_options.winfo_ismapped() == 1 and app.findbar.winfo_ismapped() == 1)
     box.invoke()
     app.vpanes.sashpos(0, round(app.vpanes.winfo_height() * 0.5))
     app.vpanes.event_generate("<ButtonRelease-1>", x=5, y=5)

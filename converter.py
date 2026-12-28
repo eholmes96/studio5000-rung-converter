@@ -38,7 +38,7 @@ APP_TITLE = "Studio 5000 Neutral <-> ASCII Rung Converter"
 # Semantic versioning. When it changes, change version_info.txt (the exe's file
 # properties) to match -- test_gui.py checks the two agree -- then tag the commit
 # v<version>.
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 # ---------------------------------------------------------------------------
 # USER-EDITABLE INSTRUCTION SET
@@ -3215,7 +3215,7 @@ def launch_gui() -> None:
             entry.bind("<<Paste>>", lambda e: self._paste(entry))
             # Tk's own Ctrl+H in an Entry deletes a character.
             entry.bind("<Control-h>",
-                       lambda e: (self.app.toggle_find(True), "break")[1])
+                       lambda e: (self.app.focus_find(), "break")[1])
             entry.bind("<Button-3>",
                        lambda e: self._popup(self.cell_menu(*entry.pos), e))
             return entry
@@ -3857,12 +3857,11 @@ def launch_gui() -> None:
             self.input_pane.sync_scroll = self.sync_var
             self.output_pane.sync_scroll = self.sync_var
 
-            master.bind("<Control-f>", lambda e: self.toggle_find(True))
+            master.bind("<Control-f>", lambda e: self.focus_find())
             # Shift is named so that Caps Lock + Ctrl+F (keysym "F") isn't taken
             # for this.
             master.bind("<Control-Shift-F>", lambda e: (self.find_selection(), "break")[1])
-            master.bind("<Control-h>", lambda e: self.toggle_find(True))
-            master.bind("<Escape>", lambda e: self.toggle_find(False))
+            master.bind("<Control-h>", lambda e: self.focus_find())
             master.bind("<Control-Alt-t>", lambda e: self.run_selftest())
             self._build_shortcuts(master)
             self.input_pane.text.focus_set()
@@ -3914,12 +3913,10 @@ def launch_gui() -> None:
             ttk.Button(bar, text="Format rungs", underline=0,
                        command=self.format_input).pack(side="left", padx=(4, 0))
             ttk.Button(bar, text="Clear", command=self.clear).pack(side="left", padx=(4, 0))
-            ttk.Button(bar, text="Find & Replace",
-                       command=lambda: self.toggle_find()).pack(side="right")
 
         def _build_optionsbar(self):
             """Third row: every option checkbox. The Find & Replace options sit in
-            their own frame, which hides and shows with the find bar."""
+            their own frame, after a separator."""
             bar = ttk.Frame(self)
             bar.pack(fill="x", pady=(0, 4))
             self.optionsbar = bar
@@ -3976,15 +3973,13 @@ def launch_gui() -> None:
                        command=self.replace_all).pack(side="left", padx=(4, 0))
             self.match_label = ttk.Label(self.findbar, text="", foreground="#555")
             self.match_label.pack(side="left", padx=(10, 0))
-            ttk.Button(self.findbar, text="✕",
-                       command=lambda: self.toggle_find(False), width=3).pack(side="right")
             self.find_var.trace_add("write", lambda *a: self.update_match_count())
             ttk.Label(self.findbar, text="(input pane only)",
-                      foreground="#777").pack(side="right", padx=(0, 8))
+                      foreground="#777").pack(side="right")
+            for combo in (e1, e2):
+                combo.bind("<Escape>", lambda e: self.input_pane.text.focus_set())
 
-            # Find & Replace is open by default.
             self.findbar.pack(fill="x", pady=(0, 4))
-            self.find_visible = True
 
         def _build_panes(self):
             # The panes above and, when Batch Replace is ticked, its table below.
@@ -4574,7 +4569,6 @@ def launch_gui() -> None:
             shown = str(table) in self.vpanes.panes()
             if self.batch_var.get() and not shown:
                 self.vpanes.add(table, weight=1)
-                self._show_find_options()
                 self.update_idletasks()
                 self._place_batch_sash()
                 table.refresh()
@@ -4583,7 +4577,6 @@ def launch_gui() -> None:
                 table.close_preview()
                 self._remember_batch_sash()
                 self.vpanes.forget(table)
-                self._show_find_options()
                 self.input_pane.text.focus_set()
 
         def _place_batch_sash(self):
@@ -4600,33 +4593,11 @@ def launch_gui() -> None:
             if self.batch_var.get():
                 self.batch_table.on_click(event)
 
-        def _show_find_options(self):
-            """The find options show while the find bar or the table is open."""
-            if self.find_visible or self.batch_var.get():
-                self.find_options.pack(side="left")
-            else:
-                self.find_options.pack_forget()
-
         # -- find & replace (input pane only) -----------------------------
-        def toggle_find(self, show: bool | None = None):
-            show = (not self.find_visible) if show is None else show
-            if show:
-                if not self.find_visible:
-                    self.findbar.pack(fill="x", pady=(0, 4), after=self.toolbar)
-                    self.find_visible = True
-                    self._show_find_options()
-                # Ctrl+F on an already-open bar focuses the field, as editors do.
-                self.find_entry.focus_set()
-                self.find_entry.selection_range(0, "end")
-                self.update_match_count()
-            elif not show and self.find_visible:
-                self.findbar.pack_forget()
-                self.find_visible = False
-                self._show_find_options()
-                self.input_pane.text.tag_remove("sel", "1.0", "end")
-                self.input_pane.highlight_matches([])
-                self.output_pane.highlight_matches([])
-                self.input_pane.text.focus_set()
+        def focus_find(self) -> None:
+            """Ctrl+F / Ctrl+H: go to the Find field, its text selected to type over."""
+            self.find_entry.focus_set()
+            self.find_entry.selection_range(0, "end")
 
         def selected_pane_text(self) -> str | None:
             """The text selected in a pane, the focused pane first.
@@ -4651,7 +4622,7 @@ def launch_gui() -> None:
             chosen = self.selected_pane_text()
             if chosen is not None:
                 self.find_var.set(chosen)
-            self.toggle_find(True)
+            self.focus_find()
 
         def swap_find_replace(self) -> None:
             """The ↔ button: exchange the Find and Replace text."""
@@ -4707,8 +4678,6 @@ def launch_gui() -> None:
                     yield m
 
         def update_match_count(self):
-            if not self.find_visible:
-                return
             pat = self._pattern()
             if pat is None:
                 self.match_label.config(text="")
@@ -4744,7 +4713,7 @@ def launch_gui() -> None:
             one pane need not match in the other: ';' appears only in Neutral,
             'EOR' only in ASCII. Tag and operand names appear in both.
             """
-            pat = self._pattern() if self.hilite_var.get() and self.find_visible else None
+            pat = self._pattern() if self.hilite_var.get() else None
             if pat is None:
                 self.input_pane.highlight_matches([])
                 self.output_pane.highlight_matches([])

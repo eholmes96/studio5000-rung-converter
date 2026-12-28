@@ -8,7 +8,7 @@ copies of a routine with different tags.
 Python 3.11+ / Tkinter (standard library only). No external dependencies, no network
 access, no telemetry.
 
-**Current version: 1.1.0.** The window title, **Help → About**, the exe's file properties
+**Current version: 1.1.1.** The window title, **Help → About**, the exe's file properties
 (right-click → Properties → Details) and `--version` all show it. See
 [Version history](#version-history).
 
@@ -138,12 +138,11 @@ the clean fix if you plan to hand it around widely.
 Above the panes are three rows:
 
 1. **Toolbar**: Load file, Save output, Save .shs, Copy output, Copy input, Swap, Format
-   rungs, Clear, and the Find & Replace toggle on the right.
+   rungs and Clear.
 2. **Find & Replace**: the Find and Replace fields, the **↔** button that swaps their text,
    Find next, Replace, Replace all and the match counter.
 3. **Options**: every checkbox. Batch Replace, Word wrap and Sync scroll, then the four
-   Find & Replace options (Highlight all, Case-sensitive, Whole word, Include comments),
-   which hide with the Find & Replace row unless the Batch Replace table is open.
+   Find & Replace options (Highlight all, Case-sensitive, Whole word, Include comments).
 
 | Control | What it does |
 |---|---|
@@ -155,7 +154,7 @@ Above the panes are three rows:
 | **Batch Replace** | Off by default. Opens a table under the panes that makes a copy of the routine for each row of replacement tags. See [Batch Replace](#batch-replace). |
 | **Word wrap** | **On by default.** Toggles wrapping in both panes; the gutter still numbers one entry per rung. |
 | **Sync scroll** | Locks the two panes' vertical scrolling together. |
-| **Find & Replace** | Open by default. Ctrl+F / Ctrl+H focuses the Find field; Ctrl+Shift+F does the same and puts the selected text in it; Esc hides the bar. |
+| **Find & Replace** | Always shown. Ctrl+F / Ctrl+H focuses the Find field; Ctrl+Shift+F does the same and puts the selected text in it; Esc goes back to the input pane. |
 | **Load file…** | Opens a text file, or a Studio rung scrap (`.shs`) with its rung comments. |
 | **Drag and drop** | Drag rungs from a Studio routine onto the window to load them with their comments, the same as Load file. Files dragged from a folder load too, as does text dragged from another program. A drop replaces the input pane. |
 | **Save .shs for Studio…** | Saves the rungs *and their comments* as a `.shs` file to drag into a Studio routine. See [Keeping rung comments](#keeping-rung-comments). |
@@ -255,7 +254,7 @@ Alt accelerators match the underlined letter on each button, Office-style.
 | `Ctrl+Shift+F` | Put the selected text in the Find field and focus it |
 | `Ctrl+Left` / `Ctrl+Right` | Previous / next word (add `Shift` to select) |
 | `Ctrl+Up` / `Ctrl+Down` | Previous / next rung (add `Shift` to select) |
-| `Esc` | Hide the Find & Replace bar |
+| `Esc` | From the Find or Replace field, go back to the input pane |
 | `Ctrl+Alt+T` | Run the self-test |
 
 The menu bar deliberately has no Alt mnemonics of its own, so `Alt+F` reaches **Format
@@ -277,8 +276,8 @@ conversion path. Fields: Find, Replace. Buttons: **↔** (swaps the Find and Rep
 hover over it for a reminder), Find next, Replace, Replace all, with a live match counter.
 The checkboxes are on the options row below: **Highlight all**, **Case-sensitive**,
 **Whole word** (match bounded by non-word characters; plain substring otherwise), and
-**Include comments**. They hide when the Find & Replace row is hidden, unless the
-[Batch Replace](#batch-replace) table is open, which uses the last three.
+**Include comments**. The [Batch Replace](#batch-replace) table uses the last three too. To
+clear the highlights, empty the Find field or untick **Highlight all**.
 
 **Include comments** (off by default). Off, Find & Replace skips the `//` comment lines
 entirely: they are not counted, highlighted, found or replaced, so renaming a tag changes
@@ -412,8 +411,8 @@ Rest the pointer on a yellow cell to see the reason.
 
 ### How matching works
 
-The table follows the **Case-sensitive**, **Whole word** and **Include comments** boxes, which
-stay on screen while the table is open (**Highlight all** does not affect it).
+The table follows the **Case-sensitive**, **Whole word** and **Include comments** boxes
+(**Highlight all** does not affect it).
 
 - With **Case-sensitive** and **Whole word** both off, the default, case is ignored and a
   string is found inside longer names: `Motor_1` also matches in `Motor_10`. Tick **Whole
@@ -922,6 +921,11 @@ Any round-trip mismatch is reported as a failure with a character-level diff.
 Versions follow MAJOR.MINOR.PATCH: PATCH for fixes, MINOR for new features, MAJOR for
 changes that alter what existing input converts to. Each version is tagged in git as
 `v<version>`.
+
+### 1.1.1 — 2026-12-28
+
+- The Find & Replace row is always shown. Its toolbar button and close button are gone.
+- Esc in the Find or Replace field goes back to the input pane instead of hiding the row.
 
 ### 1.1.0 — 2026-12-23
 
